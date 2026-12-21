@@ -80,6 +80,12 @@ class ScheduleReoptimizer:
             )
             frozen_keys.add(key)
 
+        overtime_extra_by_eng: dict[str, float] = {}
+        for ot in state.approved_overtime:
+            overtime_extra_by_eng[ot.engineer_id] = (
+                overtime_extra_by_eng.get(ot.engineer_id, 0.0) + ot.extra_capacity_days
+            )
+
         result = solve_schedule(
             state.orders_dataset,
             state.engineers_dataset,
@@ -90,6 +96,11 @@ class ScheduleReoptimizer:
             task_earliest_start_ticks=state.task_earliest_start_ticks,
             cancelled_order_ids=state.cancelled_order_ids,
             rework_duration_ticks=state.rework_duration_ticks,
+            skill_blackout_windows=state.skill_blackout_windows,
+            skill_effective_start_ticks=state.skill_effective_start_ticks,
+            engineer_earliest_start_ticks=state.engineer_earliest_start_ticks,
+            engineer_latest_end_ticks=state.engineer_latest_end_ticks,
+            overtime_extra_by_engineer=overtime_extra_by_eng,
         )
 
         comparisons = (

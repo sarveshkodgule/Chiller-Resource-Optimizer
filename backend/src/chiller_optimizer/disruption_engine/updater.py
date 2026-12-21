@@ -15,6 +15,7 @@ from chiller_optimizer.disruption_engine.manager import EventManager
 from chiller_optimizer.duration import coordinate_to_ticks, days_to_ticks
 from chiller_optimizer.models import (
     TICKS_PER_DAY,
+    Engineer,
     EngineersDataset,
     LeaveWindow,
     Order,
@@ -52,7 +53,41 @@ D4_SUPPORTED_EVENT_TYPES: frozenset[EventType] = D3_SUPPORTED_EVENT_TYPES | froz
     }
 )
 
-SUPPORTED_EVENT_TYPES: frozenset[EventType] = D4_SUPPORTED_EVENT_TYPES
+D5_SUPPORTED_EVENT_TYPES: frozenset[EventType] = D4_SUPPORTED_EVENT_TYPES | frozenset(
+    {
+        EventType.WORKING_DAY_CANCELLED,
+        EventType.WORKING_DAY_ADDED,
+        EventType.WORKSTATION_UNAVAILABLE,
+        EventType.EQUIPMENT_UNAVAILABLE,
+        EventType.SOFTWARE_UNAVAILABLE,
+        EventType.SUPPLIER_INFORMATION_DELAYED,
+        EventType.SYSTEM_OUTAGE,
+    }
+)
+
+D6_SUPPORTED_EVENT_TYPES: frozenset[EventType] = D5_SUPPORTED_EVENT_TYPES | frozenset(
+    {
+        EventType.ENGINEER_SKILL_UPDATED,
+        EventType.CROSS_TRAINING_COMPLETED,
+        EventType.TEMPORARY_ENGINEER_ADDED,
+        EventType.SUBCONTRACTOR_ADDED,
+        EventType.SUBCONTRACTOR_REMOVED,
+        EventType.OVERTIME_APPROVED,
+        EventType.OVERTIME_REJECTED,
+    }
+)
+
+SUPPORTED_EVENT_TYPES: frozenset[EventType] = D6_SUPPORTED_EVENT_TYPES
+
+
+@dataclass(frozen=True)
+class OvertimeApproval:
+    """Approved overtime record for an engineer over a day window."""
+
+    engineer_id: str
+    start_day: int
+    end_day: int
+    extra_capacity_days: float
 
 
 @dataclass(frozen=True)
@@ -70,6 +105,12 @@ class PlanningState:
     task_earliest_start_ticks: dict[tuple[str, str], int] | None = None
     rework_duration_ticks: dict[tuple[str, str], int] | None = None
     early_completed_end_ticks: dict[tuple[str, str], int] | None = None
+    skill_blackout_windows: tuple[tuple[str, int, int], ...] = ()
+    skill_effective_start_ticks: dict[tuple[str, str], int] | None = None
+    engineer_earliest_start_ticks: dict[str, int] | None = None
+    engineer_latest_end_ticks: dict[str, int] | None = None
+    approved_overtime: tuple[OvertimeApproval, ...] = ()
+    resource_costs_per_day: dict[str, float] | None = None
 
 
 def _find_order_index(orders: list[Order], order_id: str, event_id: str) -> int:
@@ -103,13 +144,20 @@ class PlanningDataUpdater:
     ) -> PlanningState:
         """Apply all events in ``batch`` sequentially onto a cloned planning state."""
         orders: list[Order] = list(orders_dataset.orders)
+        engineers: list[Engineer] = list(engineers_dataset.engineers)
         existing_order_ids = {order.order_id for order in orders}
-        valid_engineer_ids = {eng.engineer_id for eng in engineers_dataset.engineers}
+        valid_engineer_ids = {eng.engineer_id for eng in engineers}
         leave_windows: list[LeaveWindow] = []
         cancelled_orders: set[str] = set()
         task_release_ticks: dict[tuple[str, str], int] = {}
         rework_ticks: dict[tuple[str, str], int] = {}
         early_end_ticks: dict[tuple[str, str], int] = {}
+        skill_blackouts: list[tuple[str, int, int]] = []
+        skill_effective_ticks: dict[tuple[str, str], int] = {}
+        eng_earliest_ticks: dict[str, int] = {}
+        eng_latest_ticks: dict[str, int] = {}
+        overtime_approvals: list[OvertimeApproval] = []
+        resource_costs: dict[str, float] = {}
         applied: list[DisruptionEvent] = []
 
         for event in batch.events:
@@ -335,6 +383,182 @@ class PlanningDataUpdater:
                     f"Added {float(payload['duration_days']):g}d rework to {order_id}/{task_name}."
                 )
 
+            elif etype is EventType.WORKING_DAY_CANCELLED:
+                day = int(payload["day"])
+                for eng in engineers_dataset.engineers:
+                    leave_windows.append(
+                        LeaveWindow(
+                            engineer_id=eng.engineer_id,
+                            start_day=day,
+                            end_day=day,
+                            reason=event.reason or "Working day cancelled",
+                        )
+                    )
+                applied_msg = f"Cancelled working Day {day} for all engineers."
+
+            elif etype is EventType.WORKING_DAY_ADDED:
+                day = int(payload["day"])
+                leave_windows = [
+                    lw
+                    for lw in leave_windows
+                    if not (
+                        lw.start_day == day
+                        and lw.end_day == day
+                        and "cancelled" in lw.reason.lower()
+                    )
+                ]
+                applied_msg = f"Restored working Day {day}."
+
+            elif etype in (
+                EventType.WORKSTATION_UNAVAILABLE,
+                EventType.EQUIPMENT_UNAVAILABLE,
+                EventType.SOFTWARE_UNAVAILABLE,
+            ):
+                skill_name = str(payload["skill"])
+                start_day = int(payload["start_day"])
+                end_day = int(payload["end_day"])
+                skill_blackouts.append(
+                    (skill_name, (start_day - 1) * TICKS_PER_DAY, end_day * TICKS_PER_DAY)
+                )
+                applied_msg = (
+                    f"Blocked skill '{skill_name}' Days {start_day}-{end_day} ({etype.value})."
+                )
+
+            elif etype is EventType.SUPPLIER_INFORMATION_DELAYED:
+                order_id = str(payload["order_id"])
+                task_name = str(payload["task_name"])
+                _find_order_index(orders, order_id, event.event_id)
+                avail_day = int(payload["available_day"])
+                key = (order_id, task_name)
+                release_tick = (avail_day - 1) * TICKS_PER_DAY
+                task_release_ticks[key] = max(task_release_ticks.get(key, 0), release_tick)
+                applied_msg = (
+                    f"Delayed {order_id}/{task_name} until supplier info on Day {avail_day}."
+                )
+
+            elif etype is EventType.SYSTEM_OUTAGE:
+                start_day = int(payload["start_day"])
+                end_day = int(payload["end_day"])
+                for eng in engineers:
+                    leave_windows.append(
+                        LeaveWindow(
+                            engineer_id=eng.engineer_id,
+                            start_day=start_day,
+                            end_day=end_day,
+                            reason=event.reason or "System outage",
+                        )
+                    )
+                applied_msg = (
+                    f"Recorded system outage Days {start_day}-{end_day} for all engineers."
+                )
+
+            elif etype in (EventType.ENGINEER_SKILL_UPDATED, EventType.CROSS_TRAINING_COMPLETED):
+                eng_id = str(payload["engineer_id"])
+                skill_name = str(payload["skill"])
+                proficiency = str(payload["proficiency"]).upper()
+                eff_day = int(event.effective_day or payload.get("effective_day", batch.cutoff_day))
+                eng_idx = next(
+                    (i for i, e in enumerate(engineers) if e.engineer_id == eng_id),
+                    None,
+                )
+                if eng_idx is None:
+                    raise EventValidationError(
+                        f"Event '{event.event_id}': unknown engineer_id '{eng_id}'."
+                    )
+                old_eng = engineers[eng_idx]
+                primary = [s for s in old_eng.primary_skills if s != skill_name]
+                secondary = [s for s in old_eng.secondary_skills if s != skill_name]
+                if proficiency == "PRIMARY":
+                    primary.append(skill_name)
+                else:
+                    secondary.append(skill_name)
+                caps = dict(old_eng.max_capacity_tr_by_skill)
+                if "max_capacity_tr" in payload and payload["max_capacity_tr"] is not None:
+                    caps[skill_name] = int(payload["max_capacity_tr"])
+                engineers[eng_idx] = replace(
+                    old_eng,
+                    primary_skills=tuple(primary),
+                    secondary_skills=tuple(secondary),
+                    max_capacity_tr_by_skill=caps,
+                )
+                skill_effective_ticks[(eng_id, skill_name)] = (eff_day - 1) * TICKS_PER_DAY
+                applied_msg = (
+                    f"Updated {eng_id} skill '{skill_name}' to {proficiency} "
+                    f"effective Day {eff_day}."
+                )
+
+            elif etype in (EventType.TEMPORARY_ENGINEER_ADDED, EventType.SUBCONTRACTOR_ADDED):
+                eng_id = str(payload["engineer_id"])
+                if eng_id in valid_engineer_ids:
+                    raise EventValidationError(
+                        f"Event '{event.event_id}': duplicate engineer_id '{eng_id}'."
+                    )
+                valid_engineer_ids.add(eng_id)
+                caps = {
+                    str(k): int(v)
+                    for k, v in payload.get("max_capacity_tr_by_skill", {}).items()
+                }
+                new_eng = Engineer(
+                    engineer_id=eng_id,
+                    name=str(payload["name"]),
+                    primary_skills=tuple(str(s) for s in payload["primary_skills"]),
+                    secondary_skills=tuple(str(s) for s in payload["secondary_skills"]),
+                    max_capacity_tr_by_skill=caps,
+                    notes=event.reason or etype.value,
+                )
+                engineers.append(new_eng)
+                if "start_day" in payload and payload["start_day"] is not None:
+                    eng_earliest_ticks[eng_id] = (int(payload["start_day"]) - 1) * TICKS_PER_DAY
+                if "end_day" in payload and payload["end_day"] is not None:
+                    eng_latest_ticks[eng_id] = int(payload["end_day"]) * TICKS_PER_DAY
+                if "cost_per_day" in payload and payload["cost_per_day"] is not None:
+                    resource_costs[eng_id] = float(payload["cost_per_day"])
+                applied_msg = f"Added resource {eng_id} ({new_eng.name}) via {etype.value}."
+
+            elif etype is EventType.SUBCONTRACTOR_REMOVED:
+                eng_id = str(payload["engineer_id"])
+                if eng_id not in valid_engineer_ids:
+                    raise EventValidationError(
+                        f"Event '{event.event_id}': unknown engineer_id '{eng_id}'."
+                    )
+                eff_day = int(event.effective_day or payload.get("effective_day", batch.cutoff_day))
+                eng_latest_ticks[eng_id] = (eff_day - 1) * TICKS_PER_DAY
+                applied_msg = f"Removed subcontractor {eng_id} effective Day {eff_day}."
+
+            elif etype is EventType.OVERTIME_APPROVED:
+                eng_id = str(payload["engineer_id"])
+                if eng_id not in valid_engineer_ids:
+                    raise EventValidationError(
+                        f"Event '{event.event_id}': unknown engineer_id '{eng_id}'."
+                    )
+                overtime_approvals.append(
+                    OvertimeApproval(
+                        engineer_id=eng_id,
+                        start_day=int(payload["start_day"]),
+                        end_day=int(payload["end_day"]),
+                        extra_capacity_days=float(payload["extra_capacity_days"]),
+                    )
+                )
+                applied_msg = (
+                    f"Approved overtime for {eng_id} Days {payload['start_day']}-"
+                    f"{payload['end_day']} (+{float(payload['extra_capacity_days']):g}d/day)."
+                )
+
+            elif etype is EventType.OVERTIME_REJECTED:
+                eng_id = str(payload["engineer_id"])
+                r_start = int(payload["start_day"])
+                r_end = int(payload["end_day"])
+                overtime_approvals = [
+                    ot
+                    for ot in overtime_approvals
+                    if not (
+                        ot.engineer_id == eng_id
+                        and ot.start_day <= r_end
+                        and ot.end_day >= r_start
+                    )
+                ]
+                applied_msg = f"Rejected overtime for {eng_id} Days {r_start}-{r_end}."
+
             else:
                 raise EventValidationError(f"Unhandled event_type '{etype.value}'.")
 
@@ -353,16 +577,26 @@ class PlanningDataUpdater:
             start_day=orders_dataset.start_day,
             orders=tuple(orders),
         )
+        updated_engineers_ds = EngineersDataset(
+            secondary_skill_multiplier=engineers_dataset.secondary_skill_multiplier,
+            engineers=tuple(engineers),
+        )
         return PlanningState(
             scenario_id=batch.scenario_id,
             cutoff_day=batch.cutoff_day,
             freeze_completed_through_day=max(0, batch.cutoff_day - 1),
             orders_dataset=updated_orders_ds,
-            engineers_dataset=engineers_dataset,
+            engineers_dataset=updated_engineers_ds,
             leave_windows=tuple(leave_windows),
             applied_events=tuple(applied),
             cancelled_order_ids=frozenset(cancelled_orders),
             task_earliest_start_ticks=task_release_ticks,
             rework_duration_ticks=rework_ticks,
             early_completed_end_ticks=early_end_ticks,
+            skill_blackout_windows=tuple(skill_blackouts),
+            skill_effective_start_ticks=skill_effective_ticks,
+            engineer_earliest_start_ticks=eng_earliest_ticks,
+            engineer_latest_end_ticks=eng_latest_ticks,
+            approved_overtime=tuple(overtime_approvals),
+            resource_costs_per_day=resource_costs,
         )
