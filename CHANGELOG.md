@@ -2,6 +2,17 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.5.0-d1] - 2026-12-21 — Phase D1: Disruption Event Models, Validation & Audit Log
+
+### Added
+- Created `backend/src/chiller_optimizer/disruption_engine/` package with:
+  - `events.py`: typed `EventType` (all 28 atomic event types), `DisruptionEvent`, `DisruptionEventBatch`, `EventAuditEntry`, and `EventValidationError`.
+  - `validator.py`: strict fail-closed `EventValidator` and `load_event_batch(...)` supporting unknown/unsupported event rejection and multi-event combined batches.
+  - `manager.py`: immutable append-only `EventManager` audit log with JSON export (`export_audit_log_json`).
+- Added `backend/data/events_scenario2.json` expressing original Scenario 2 in the generalized event format.
+- Added `validate-events` CLI command with optional `--audit-out`.
+- Added `backend/tests/unit/test_event_engine.py` (9 new tests including **D33** audit history; 67 total tests passing).
+
 ## [0.4.0] - 2026-12-21 — Audit Cleanup & Phase 3: Scenario 2 Disruption Replanning
 
 ### Fixed / Refactored (from Phase 0 Audit)

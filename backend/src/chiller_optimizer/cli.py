@@ -10,6 +10,7 @@ from pathlib import Path
 
 from chiller_optimizer import __version__
 from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
+from chiller_optimizer.disruption_engine import EventManager, load_event_batch
 from chiller_optimizer.disruption import (
     export_comparison_csv,
     export_management_summary_md,
@@ -36,6 +37,7 @@ logger = logging.getLogger("chiller_optimizer")
 DEFAULT_ORDERS_PATH = Path("data/orders.json")
 DEFAULT_ENGINEERS_PATH = Path("data/engineers.json")
 DEFAULT_DISRUPTION_PATH = Path("data/scenario2_disruption.json")
+DEFAULT_EVENTS_PATH = Path("data/events_scenario2.json")
 DEFAULT_OUTPUT_DIR = Path("outputs")
 
 
@@ -326,6 +328,32 @@ def _handle_validate_output(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_validate_events(args: argparse.Namespace) -> int:
+    orders_dataset = load_orders(Path(args.orders))
+    engineers_dataset = load_engineers(Path(args.engineers))
+    batch = load_event_batch(
+        Path(args.events),
+        existing_order_ids={order.order_id for order in orders_dataset.orders},
+        valid_engineer_ids={eng.engineer_id for eng in engineers_dataset.engineers},
+    )
+    manager = EventManager()
+    manager.record_batch(batch, status="VALIDATED")
+
+    audit_path = Path(args.audit_out) if args.audit_out else None
+    if audit_path is not None:
+        manager.export_audit_log_json(audit_path)
+
+    print(
+        f"Event batch validation passed: scenario_id='{batch.scenario_id}', "
+        f"cutoff_day={batch.cutoff_day}, events={len(batch.events)}."
+    )
+    for event in batch.events:
+        print(f"  {event.event_id} | {event.event_type.value} | {event.reason}")
+    if audit_path is not None:
+        print(f"  Audit log JSON: {audit_path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -493,6 +521,32 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Solver random seed used when rebuilding baseline freeze set (default: {DEFAULT_RANDOM_SEED}).",
     )
     validate_out_parser.set_defaults(handler=_handle_validate_output)
+
+    validate_events_parser = subparsers.add_parser(
+        "validate-events",
+        help="Validate a generalized disruption event batch JSON file.",
+    )
+    validate_events_parser.add_argument(
+        "--events",
+        default=str(DEFAULT_EVENTS_PATH),
+        help=f"Path to disruption event batch JSON file (default: {DEFAULT_EVENTS_PATH}).",
+    )
+    validate_events_parser.add_argument(
+        "--orders",
+        default=str(DEFAULT_ORDERS_PATH),
+        help=f"Path to orders JSON file (default: {DEFAULT_ORDERS_PATH}).",
+    )
+    validate_events_parser.add_argument(
+        "--engineers",
+        default=str(DEFAULT_ENGINEERS_PATH),
+        help=f"Path to engineers JSON file (default: {DEFAULT_ENGINEERS_PATH}).",
+    )
+    validate_events_parser.add_argument(
+        "--audit-out",
+        default=None,
+        help="Optional path to export the validated event audit log JSON.",
+    )
+    validate_events_parser.set_defaults(handler=_handle_validate_events)
 
     return parser
 
