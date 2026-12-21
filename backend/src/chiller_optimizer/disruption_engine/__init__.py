@@ -18,6 +18,10 @@ from chiller_optimizer.disruption_engine.mitigations import (
     MitigationRecommendation,
     MitigationRecommendationEngine,
 )
+from chiller_optimizer.disruption_engine.nlp_parser import (
+    ParsedEventResult,
+    parse_disruption_text,
+)
 from chiller_optimizer.disruption_engine.reoptimizer import (
     ReoptimizationResult,
     ScheduleReoptimizer,
@@ -57,6 +61,7 @@ __all__ = [
     "MitigationRecommendation",
     "MitigationRecommendationEngine",
     "OvertimeApproval",
+    "ParsedEventResult",
     "PlanningDataUpdater",
     "PlanningState",
     "ReoptimizationResult",
@@ -64,4 +69,5 @@ __all__ = [
     "ScheduleComparator",
     "ScheduleReoptimizer",
     "load_event_batch",
+    "parse_disruption_text",
 ]

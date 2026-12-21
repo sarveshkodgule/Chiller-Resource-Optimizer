@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from chiller_optimizer import __version__
+from chiller_optimizer.assistant import AssistantToolchain, ManagementAssistant
 from chiller_optimizer.data_loader import load_engineers, load_orders
 from chiller_optimizer.db import MongoRepository
 from chiller_optimizer.disruption_engine import (
@@ -26,6 +27,7 @@ from chiller_optimizer.disruption_engine import (
     PlanningDataUpdater,
     ScheduleComparator,
     ScheduleReoptimizer,
+    parse_disruption_text,
 )
 from chiller_optimizer.duration import days_to_ticks
 from chiller_optimizer.models import (
@@ -85,6 +87,19 @@ class DisruptionRequest(BaseModel):
     horizon_days: int | None = Field(default=None, gt=0)
     time_limit_seconds: float = Field(default=30.0, gt=0)
     random_seed: int = 42
+
+
+class ParseDisruptionTextRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+    cutoff_day: int = Field(default=3, gt=0)
+    scenario_id: str = Field(default="nl_disruption", min_length=1)
+
+
+class AssistantAskRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    cutoff_day: int = Field(default=3, gt=0)
+    events: list[dict[str, Any]] | None = None
+    run_simulations: bool = True
 
 
 def _serialize_task(task: ScheduledTask) -> dict[str, Any]:
@@ -336,6 +351,30 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
         )
         return response
 
+    @app.post("/api/disrupt/parse-text")
+    def parse_text_to_events(req: ParseDisruptionTextRequest) -> dict[str, Any]:
+        orders_ds, engineers_ds = _load_current_datasets(repo)
+        try:
+            parsed = parse_disruption_text(
+                req.text,
+                orders_ds,
+                engineers_ds,
+                cutoff_day=req.cutoff_day,
+                scenario_id=req.scenario_id,
+            )
+        except EventValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Natural-language parser error: {exc}",
+            ) from exc
+        return {
+            "batch": parsed.batch_dict,
+            "parser_mode": parsed.parser_mode,
+            "warnings": list(parsed.warnings),
+        }
+
     @app.post("/api/disrupt")
     def run_disruption(req: DisruptionRequest) -> dict[str, Any]:
         orders_ds, engineers_ds = _load_current_datasets(repo)
@@ -437,6 +476,26 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
             "audit_log": audit_dicts,
             "persisted": persisted_run and persisted_audit,
         }
+
+    @app.post("/api/assistant/ask")
+    def ask_management_assistant(req: AssistantAskRequest) -> dict[str, Any]:
+        orders_ds, engineers_ds = _load_current_datasets(repo)
+        toolchain = AssistantToolchain(
+            orders_ds,
+            engineers_ds,
+            cutoff_day=req.cutoff_day,
+            events=req.events,
+            run_simulations=req.run_simulations,
+        )
+        try:
+            response = ManagementAssistant().ask(
+                req.question,
+                orders_ds,
+                toolchain,
+            )
+        except EventValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return asdict(response)
 
     @app.get("/api/runs")
     def list_runs(limit: int = 25) -> dict[str, Any]:
