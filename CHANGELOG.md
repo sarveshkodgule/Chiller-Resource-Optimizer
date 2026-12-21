@@ -2,6 +2,15 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.2.0] - 2026-12-21 — Phase 1: Domain Rules and Duration/Eligibility Engine
+
+### Added
+- Added `Skill(StrEnum)`, `EligibilityReasonCode(StrEnum)`, and `EligibilityDecision` in `backend/src/chiller_optimizer/models.py`.
+- Added `backend/src/chiller_optimizer/duration.py` with `TICKS_PER_DAY = 2`, `days_to_ticks`, `ticks_to_days`, and exact `Decimal` secondary-skill rounding (`ceil(2 * primary_duration * multiplier) / 2`).
+- Added `backend/src/chiller_optimizer/eligibility.py` as the single authoritative eligibility resolver (`evaluate_eligibility`, `get_eligibility_matrix`, `get_eligible_engineers`).
+- Added `diagnose-eligibility` CLI subcommand supporting `--order`, `--skill`, and `--disruption`.
+- Added `backend/tests/unit/test_duration.py` and `backend/tests/unit/test_eligibility.py` covering A1-04 through A1-10, E1 non-thermal exclusion, tick round-trips, invalid inputs, and CLI diagnostics (35 total tests passing on Python 3.12.0).
+
 ## [0.1.0] - 2026-12-21 — Phase 0: Repository and Requirements Baseline
 
 ### Added

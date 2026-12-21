@@ -12,10 +12,10 @@ Each customer order moves sequentially through five phases:
 
 ## Current Status
 
-**Phase 0 — Repository and Requirements Baseline** (complete, awaiting manual confirmation).
+**Phase 1 — Domain Rules and Duration/Eligibility Engine** (complete, awaiting manual confirmation).
 
 - [x] Phase 0: Repository skeleton (`backend/` + `frontend/`), JSON source data (Scenario 1 + Scenario 2), typed models, strict input validation, CLI `--help` / `validate-data`, automated tests.
-- [ ] Phase 1: Domain rules, duration rounding (`1.25x` rounded up to `0.5` day), and eligibility engine.
+- [x] Phase 1: Canonical `Skill` enum, exact `Decimal` duration rounding (`1.25x` rounded up to `0.5` day) + half-day ticks, capacity-aware eligibility resolver with reason codes, `diagnose-eligibility` CLI command, and unit tests.
 - [ ] Phase 2: Scenario 1 CP-SAT optimizer, schedule export, Gantt chart.
 - [ ] Phase 3: Scenario 2 disruption replanning (freeze Days 1–2, E1 leave Days 3–5, add ORD-105).
 - [ ] Phase 4: Reporting, hardening, final documentation, and delivery.
@@ -33,11 +33,15 @@ Each customer order moves sequentially through five phases:
 │   ├── src/chiller_optimizer/
 │   │   ├── __init__.py
 │   │   ├── __main__.py                # Supports `python -m chiller_optimizer`
-│   │   ├── models.py                  # Typed domain dataclasses and canonical skill names
+│   │   ├── models.py                  # Typed dataclasses, Skill & ReasonCode enums
 │   │   ├── data_loader.py             # Strict JSON loading and schema validation
-│   │   └── cli.py                     # CLI entry point (`--help`, `validate-data`)
+│   │   ├── duration.py                # Primary/secondary rounding & half-day ticks
+│   │   ├── eligibility.py             # Skill/capacity eligibility resolver
+│   │   └── cli.py                     # CLI (`validate-data`, `diagnose-eligibility`)
 │   ├── tests/unit/
-│   │   └── test_data_loader.py        # Phase 0 automated tests
+│   │   ├── test_data_loader.py        # Phase 0 automated tests
+│   │   ├── test_duration.py           # Phase 1 duration/tick tests
+│   │   └── test_eligibility.py        # Phase 1 eligibility tests
 │   ├── pyproject.toml
 │   └── README.md
 ├── frontend/
