@@ -3,16 +3,31 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 
-CANONICAL_SKILLS: tuple[str, ...] = (
-    "Thermal Sizing",
-    "3D CAD Modeling",
-    "Sheet Metal & Piping",
-    "Electrical & PLC",
-    "2D Manufacturing Drawings",
-)
+
+class Skill(StrEnum):
+    """Canonical sequential engineering phases / required skills."""
+
+    THERMAL_SIZING = "Thermal Sizing"
+    CAD_MODELING = "3D CAD Modeling"
+    SHEET_METAL_PIPING = "Sheet Metal & Piping"
+    ELECTRICAL_PLC = "Electrical & PLC"
+    DRAWINGS_2D = "2D Manufacturing Drawings"
+
+
+CANONICAL_SKILLS: tuple[str, ...] = tuple(skill.value for skill in Skill)
 
 CANONICAL_SKILL_SET: frozenset[str] = frozenset(CANONICAL_SKILLS)
+
+
+class EligibilityReasonCode(StrEnum):
+    """Structured reason codes returned by the eligibility resolver."""
+
+    ELIGIBLE_PRIMARY = "ELIGIBLE_PRIMARY"
+    ELIGIBLE_SECONDARY = "ELIGIBLE_SECONDARY"
+    INELIGIBLE_NO_SKILL = "INELIGIBLE_NO_SKILL"
+    INELIGIBLE_CAPACITY_EXCEEDED = "INELIGIBLE_CAPACITY_EXCEEDED"
 
 
 class DataValidationError(ValueError):
@@ -79,3 +94,19 @@ class DisruptionDataset:
     freeze_completed_through_day: int
     leave_windows: tuple[LeaveWindow, ...]
     added_orders: tuple[Order, ...]
+
+
+@dataclass(frozen=True)
+class EligibilityDecision:
+    """Eligibility evaluation for one engineer on one order task."""
+
+    engineer_id: str
+    engineer_name: str
+    order_id: str
+    skill: str
+    eligible: bool
+    is_secondary_skill: bool
+    duration_days: float | None
+    duration_ticks: int | None
+    reason_code: EligibilityReasonCode
+    reason: str
