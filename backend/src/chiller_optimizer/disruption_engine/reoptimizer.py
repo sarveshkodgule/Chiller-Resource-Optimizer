@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from chiller_optimizer.disruption import (
     FreezePartition,
@@ -16,6 +16,7 @@ from chiller_optimizer.disruption_engine.updater import PlanningState
 from chiller_optimizer.models import (
     TICKS_PER_DAY,
     DisruptionDataset,
+    ScheduledTask,
     ScheduleResult,
 )
 from chiller_optimizer.scheduler import SolverConfig, solve_schedule
@@ -61,13 +62,34 @@ class ScheduleReoptimizer:
         partition = partition_baseline_tasks(baseline_result, boundary_ds)
         replan_start_tick = (state.cutoff_day - 1) * TICKS_PER_DAY
 
+        # Apply any TASK_COMPLETED_EARLY overrides by pinning a shorter frozen interval.
+        frozen_list: list[ScheduledTask] = list(partition.all_frozen)
+        frozen_keys = {(t.order_id, t.task_name) for t in frozen_list}
+        baseline_task_map = {(t.order_id, t.task_name): t for t in baseline_result.tasks}
+
+        for key, end_tick in (state.early_completed_end_ticks or {}).items():
+            if key in frozen_keys:
+                continue
+            base_task = baseline_task_map.get(key)
+            if base_task is None:
+                continue
+            actual_end = max(base_task.start_tick + 1, min(end_tick, base_task.end_tick))
+            actual_dur = actual_end - base_task.start_tick
+            frozen_list.append(
+                replace(base_task, end_tick=actual_end, duration_ticks=actual_dur)
+            )
+            frozen_keys.add(key)
+
         result = solve_schedule(
             state.orders_dataset,
             state.engineers_dataset,
             config,
             leave_windows=state.leave_windows,
-            frozen_tasks=partition.all_frozen,
+            frozen_tasks=tuple(frozen_list),
             min_unfrozen_start_tick=replan_start_tick,
+            task_earliest_start_ticks=state.task_earliest_start_ticks,
+            cancelled_order_ids=state.cancelled_order_ids,
+            rework_duration_ticks=state.rework_duration_ticks,
         )
 
         comparisons = (

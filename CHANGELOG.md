@@ -2,6 +2,18 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.5.0-d4] - 2026-12-21 — Phase D4: Cancellation, Blocking, Early Completion, Rework & Availability
+
+### Added
+- Extended `scheduler.py` `solve_schedule(...)` with optional `task_earliest_start_ticks`, `cancelled_order_ids`, and `rework_duration_ticks` (backwards-compatible).
+- Extended `PlanningDataUpdater` (`D4_SUPPORTED_EVENT_TYPES` / `SUPPORTED_EVENT_TYPES`) and `ScheduleReoptimizer` to support:
+  - `ENGINEER_UNAVAILABLE` (**D03**) and `ENGINEER_RETURNED`
+  - `ORDER_CANCELLED` (**D10** — preserves frozen history, drops unfinished tasks)
+  - `TASK_BLOCKED` (**D13**) and `TASK_UNBLOCKED` (**D14**)
+  - `TASK_COMPLETED_EARLY` (**D15** — pins earlier completion end tick to free downstream capacity)
+  - `REWORK_TASK_ADDED` (**D16** — appends rework duration ticks cleanly)
+- Added `backend/tests/integration/test_event_reoptimization_d4.py` (7 new integration tests; **91 total tests passing**).
+
 ## [0.5.0-d3] - 2026-12-21 — Phase D3: Order & Task Change Events
 
 ### Added

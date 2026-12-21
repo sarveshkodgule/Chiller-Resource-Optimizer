@@ -276,7 +276,15 @@ class TestEventReoptimizationPhaseD2(unittest.TestCase):
             {
                 "scenario_id": "unsupported",
                 "cutoff_day": 3,
-                "events": [{"event_type": "ORDER_CANCELLED", "order_id": "ORD-101"}],
+                "events": [
+                    {
+                        "event_type": "OVERTIME_APPROVED",
+                        "engineer_id": "E2",
+                        "start_day": 3,
+                        "end_day": 5,
+                        "extra_capacity_days": 0.5,
+                    }
+                ],
             }
         )
         manager = EventManager()
