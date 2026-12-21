@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
@@ -38,6 +39,8 @@ class MongoRepository:
         self._db_name = db_name or os.getenv("MONGODB_DB", DEFAULT_MONGODB_DB)
         self._timeout_ms = server_selection_timeout_ms
         self._client: MongoClient[dict[str, Any]] | None = None
+        self._seed_lock = threading.Lock()
+        self._seeded = False
 
     @property
     def db_name(self) -> str:
@@ -63,28 +66,68 @@ class MongoRepository:
     def _db(self):
         return self._get_client()[self._db_name]
 
+    def _dedupe_collection(self, collection, key_field: str) -> None:
+        """Remove any duplicate documents sharing ``key_field`` (keeps first seen)."""
+        seen: set[str] = set()
+        duplicate_ids: list[Any] = []
+        for doc in collection.find({}, {"_id": 1, key_field: 1}):
+            key_val = doc.get(key_field)
+            if key_val in seen:
+                duplicate_ids.append(doc["_id"])
+            else:
+                seen.add(key_val)
+        if duplicate_ids:
+            collection.delete_many({"_id": {"$in": duplicate_ids}})
+            logger.info(
+                "Removed %d duplicate documents from '%s' on '%s'.",
+                len(duplicate_ids),
+                collection.name,
+                key_field,
+            )
+
     def seed_if_empty(
         self,
         orders_dataset: OrdersDataset,
         engineers_dataset: EngineersDataset,
     ) -> bool:
-        """Seed orders and engineers collections from validated datasets if empty."""
+        """Thread-safe idempotent seed with unique indexes on order_id/engineer_id."""
+        if self._seeded:
+            return True
         if not self.ping():
             return False
-        db = self._db()
-        if db.orders.count_documents({}) == 0:
-            db.orders.insert_many([asdict(order) for order in orders_dataset.orders])
-        if db.engineers.count_documents({}) == 0:
-            db.engineers.insert_many(
-                [
-                    {
-                        **asdict(eng),
-                        "primary_skills": list(eng.primary_skills),
-                        "secondary_skills": list(eng.secondary_skills),
-                    }
-                    for eng in engineers_dataset.engineers
-                ]
-            )
+
+        with self._seed_lock:
+            if self._seeded:
+                return True
+            db = self._db()
+
+            # Heal any duplicates created by prior concurrent requests.
+            self._dedupe_collection(db.orders, "order_id")
+            self._dedupe_collection(db.engineers, "engineer_id")
+
+            db.orders.create_index("order_id", unique=True)
+            db.engineers.create_index("engineer_id", unique=True)
+
+            if db.orders.count_documents({}) == 0:
+                for order in orders_dataset.orders:
+                    db.orders.replace_one(
+                        {"order_id": order.order_id},
+                        asdict(order),
+                        upsert=True,
+                    )
+
+            if db.engineers.count_documents({}) == 0:
+                for eng in engineers_dataset.engineers:
+                    doc = asdict(eng)
+                    doc["primary_skills"] = list(eng.primary_skills)
+                    doc["secondary_skills"] = list(eng.secondary_skills)
+                    db.engineers.replace_one(
+                        {"engineer_id": eng.engineer_id},
+                        doc,
+                        upsert=True,
+                    )
+
+            self._seeded = True
         return True
 
     def load_orders(self) -> list[Order] | None:
@@ -93,17 +136,26 @@ class MongoRepository:
         docs = list(self._db().orders.find({}, {"_id": 0}))
         if not docs:
             return None
-        return [
-            Order(
-                order_id=str(doc["order_id"]),
-                chiller_type=str(doc["chiller_type"]),
-                capacity_tr=int(doc["capacity_tr"]),
-                priority_weight=int(doc["priority_weight"]),
-                due_day=int(doc["due_day"]),
-                task_durations_days={str(k): float(v) for k, v in doc["task_durations_days"].items()},
+        seen: set[str] = set()
+        result: list[Order] = []
+        for doc in docs:
+            order_id = str(doc["order_id"])
+            if order_id in seen:
+                continue
+            seen.add(order_id)
+            result.append(
+                Order(
+                    order_id=order_id,
+                    chiller_type=str(doc["chiller_type"]),
+                    capacity_tr=int(doc["capacity_tr"]),
+                    priority_weight=int(doc["priority_weight"]),
+                    due_day=int(doc["due_day"]),
+                    task_durations_days={
+                        str(k): float(v) for k, v in doc["task_durations_days"].items()
+                    },
+                )
             )
-            for doc in docs
-        ]
+        return result
 
     def upsert_order(self, order: Order) -> bool:
         if not self.ping():
@@ -121,19 +173,26 @@ class MongoRepository:
         docs = list(self._db().engineers.find({}, {"_id": 0}))
         if not docs:
             return None
-        return [
-            Engineer(
-                engineer_id=str(doc["engineer_id"]),
-                name=str(doc["name"]),
-                primary_skills=tuple(str(s) for s in doc["primary_skills"]),
-                secondary_skills=tuple(str(s) for s in doc["secondary_skills"]),
-                max_capacity_tr_by_skill={
-                    str(k): int(v) for k, v in doc.get("max_capacity_tr_by_skill", {}).items()
-                },
-                notes=str(doc.get("notes", "")),
+        seen: set[str] = set()
+        result: list[Engineer] = []
+        for doc in docs:
+            eng_id = str(doc["engineer_id"])
+            if eng_id in seen:
+                continue
+            seen.add(eng_id)
+            result.append(
+                Engineer(
+                    engineer_id=eng_id,
+                    name=str(doc["name"]),
+                    primary_skills=tuple(str(s) for s in doc["primary_skills"]),
+                    secondary_skills=tuple(str(s) for s in doc["secondary_skills"]),
+                    max_capacity_tr_by_skill={
+                        str(k): int(v) for k, v in doc.get("max_capacity_tr_by_skill", {}).items()
+                    },
+                    notes=str(doc.get("notes", "")),
+                )
             )
-            for doc in docs
-        ]
+        return result
 
     def upsert_engineer(self, engineer: Engineer) -> bool:
         if not self.ping():

@@ -17,7 +17,7 @@ export default function GanttChart({
   orders = [],
   leaveWindows = [],
   replanBoundaryDay = null,
-  secondaryMultiplier = 1.25,
+  secondaryMultiplier = null,
 }) {
   if (!tasks.length) {
     return <p className="muted">No scheduled tasks to display.</p>;
@@ -118,7 +118,9 @@ export default function GanttChart({
                     const left = (task.start_day / totalDays) * 100;
                     const width = (task.duration_days / totalDays) * 100;
                     const skillTier = task.is_secondary_skill
-                      ? `Secondary (${secondaryMultiplier}x)`
+                      ? secondaryMultiplier != null
+                        ? `Secondary (${secondaryMultiplier}x)`
+                        : "Secondary"
                       : "Primary (1.0x)";
                     return (
                       <div
