@@ -326,6 +326,23 @@ class EventValidator:
                 _require_positive_int(entry, "capacity_tr", ctx)
             if "chiller_type" in entry:
                 _require_non_empty_str(entry, "chiller_type", ctx)
+            dur_key = (
+                "task_durations_days"
+                if "task_durations_days" in entry
+                else ("task_durations" if "task_durations" in entry else None)
+            )
+            if dur_key is not None:
+                raw_durs = entry[dur_key]
+                if not isinstance(raw_durs, dict) or not raw_durs:
+                    raise EventValidationError(f"{ctx}: '{dur_key}' must be a non-empty object.")
+                validated_overrides: dict[str, float] = {}
+                for skill_raw in raw_durs:
+                    skill_name = _require_skill(skill_raw, dur_key, ctx)
+                    validated_overrides[skill_name] = _require_positive_half_day(
+                        raw_durs, skill_raw, ctx
+                    )
+                payload["task_durations_days"] = validated_overrides
+                payload.pop("task_durations", None)
             return payload
 
         if event_type is EventType.ORDER_CANCELLED:

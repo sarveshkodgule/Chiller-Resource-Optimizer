@@ -1,8 +1,9 @@
-"""Immutable PlanningDataUpdater for Phase D2 core disruption events."""
+"""Immutable PlanningDataUpdater for generalized disruption events."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal
 
 from chiller_optimizer.disruption_engine.events import (
     DisruptionEvent,
@@ -11,6 +12,7 @@ from chiller_optimizer.disruption_engine.events import (
     EventValidationError,
 )
 from chiller_optimizer.disruption_engine.manager import EventManager
+from chiller_optimizer.duration import days_to_ticks
 from chiller_optimizer.models import (
     EngineersDataset,
     LeaveWindow,
@@ -26,6 +28,19 @@ D2_SUPPORTED_EVENT_TYPES: frozenset[EventType] = frozenset(
     }
 )
 
+D3_SUPPORTED_EVENT_TYPES: frozenset[EventType] = D2_SUPPORTED_EVENT_TYPES | frozenset(
+    {
+        EventType.ORDER_PRIORITY_CHANGED,
+        EventType.MANAGEMENT_PRIORITY_OVERRIDE,
+        EventType.ORDER_DUE_DATE_CHANGED,
+        EventType.ORDER_SPECIFICATION_CHANGED,
+        EventType.TASK_DURATION_INCREASED,
+        EventType.TASK_DURATION_DECREASED,
+    }
+)
+
+SUPPORTED_EVENT_TYPES: frozenset[EventType] = D3_SUPPORTED_EVENT_TYPES
+
 
 @dataclass(frozen=True)
 class PlanningState:
@@ -40,6 +55,13 @@ class PlanningState:
     applied_events: tuple[DisruptionEvent, ...]
 
 
+def _find_order_index(orders: list[Order], order_id: str, event_id: str) -> int:
+    for idx, order in enumerate(orders):
+        if order.order_id == order_id:
+            return idx
+    raise EventValidationError(f"Event '{event_id}': unknown order_id '{order_id}'.")
+
+
 class PlanningDataUpdater:
     """Applies validated disruption events to produce a new ``PlanningState``.
 
@@ -50,7 +72,7 @@ class PlanningDataUpdater:
     def __init__(
         self,
         *,
-        supported_event_types: frozenset[EventType] = D2_SUPPORTED_EVENT_TYPES,
+        supported_event_types: frozenset[EventType] = SUPPORTED_EVENT_TYPES,
     ) -> None:
         self._supported = supported_event_types
 
@@ -73,7 +95,7 @@ class PlanningDataUpdater:
             if event.event_type not in self._supported:
                 msg = (
                     f"Event '{event.event_id}' ({event.event_type.value}) is not yet "
-                    "supported by PlanningDataUpdater in Phase D2."
+                    "supported by PlanningDataUpdater."
                 )
                 if event_manager is not None:
                     event_manager.record_rejection(
@@ -87,7 +109,9 @@ class PlanningDataUpdater:
                 raise EventValidationError(msg)
 
             payload = event.payload
-            if event.event_type is EventType.ENGINEER_LEAVE:
+            etype = event.event_type
+
+            if etype is EventType.ENGINEER_LEAVE:
                 eng_id = str(payload["engineer_id"])
                 if eng_id not in valid_engineer_ids:
                     raise EventValidationError(
@@ -105,7 +129,7 @@ class PlanningDataUpdater:
                     f"Added leave for {eng_id} Days {payload['start_day']}-{payload['end_day']}."
                 )
 
-            elif event.event_type is EventType.MULTIPLE_ENGINEER_LEAVE:
+            elif etype is EventType.MULTIPLE_ENGINEER_LEAVE:
                 eng_ids = [str(item) for item in payload["engineer_ids"]]
                 for eng_id in eng_ids:
                     if eng_id not in valid_engineer_ids:
@@ -125,7 +149,7 @@ class PlanningDataUpdater:
                     f"Days {payload['start_day']}-{payload['end_day']}."
                 )
 
-            elif event.event_type is EventType.NEW_ORDER:
+            elif etype is EventType.NEW_ORDER:
                 order_id = str(payload["order_id"])
                 if order_id in existing_order_ids:
                     raise EventValidationError(
@@ -146,10 +170,91 @@ class PlanningDataUpdater:
                     f"Added order {order_id} (weight={payload['priority_weight']}, "
                     f"due Day {payload['due_day']})."
                 )
-            else:
-                raise EventValidationError(
-                    f"Unhandled event_type '{event.event_type.value}'."
+
+            elif etype in (
+                EventType.ORDER_PRIORITY_CHANGED,
+                EventType.MANAGEMENT_PRIORITY_OVERRIDE,
+            ):
+                order_id = str(payload["order_id"])
+                idx = _find_order_index(orders, order_id, event.event_id)
+                old_order = orders[idx]
+                new_weight = int(payload["priority_weight"])
+                orders[idx] = replace(old_order, priority_weight=new_weight)
+                applied_msg = (
+                    f"Updated {order_id} priority_weight {old_order.priority_weight} -> {new_weight}."
                 )
+
+            elif etype is EventType.ORDER_DUE_DATE_CHANGED:
+                order_id = str(payload["order_id"])
+                idx = _find_order_index(orders, order_id, event.event_id)
+                old_order = orders[idx]
+                new_due = int(payload["due_day"])
+                orders[idx] = replace(old_order, due_day=new_due)
+                applied_msg = f"Updated {order_id} due_day {old_order.due_day} -> {new_due}."
+
+            elif etype is EventType.ORDER_SPECIFICATION_CHANGED:
+                order_id = str(payload["order_id"])
+                idx = _find_order_index(orders, order_id, event.event_id)
+                old_order = orders[idx]
+                new_chiller_type = str(payload.get("chiller_type", old_order.chiller_type))
+                new_capacity_tr = int(payload.get("capacity_tr", old_order.capacity_tr))
+                new_durations = dict(old_order.task_durations_days)
+                if "task_durations_days" in payload:
+                    for skill_name, dur in payload["task_durations_days"].items():
+                        new_durations[skill_name] = float(dur)
+                orders[idx] = replace(
+                    old_order,
+                    chiller_type=new_chiller_type,
+                    capacity_tr=new_capacity_tr,
+                    task_durations_days=new_durations,
+                )
+                applied_msg = (
+                    f"Updated {order_id} specs: type='{new_chiller_type}', "
+                    f"capacity_tr={new_capacity_tr}."
+                )
+
+            elif etype in (EventType.TASK_DURATION_INCREASED, EventType.TASK_DURATION_DECREASED):
+                order_id = str(payload["order_id"])
+                task_name = str(payload["task_name"])
+                delta_days = Decimal(str(payload["delta_days"]))
+                idx = _find_order_index(orders, order_id, event.event_id)
+                old_order = orders[idx]
+                if task_name not in old_order.task_durations_days:
+                    raise EventValidationError(
+                        f"Event '{event.event_id}': order '{order_id}' has no task '{task_name}'."
+                    )
+                old_dur = Decimal(str(old_order.task_durations_days[task_name]))
+                new_dur_dec = (
+                    old_dur + delta_days
+                    if etype is EventType.TASK_DURATION_INCREASED
+                    else old_dur - delta_days
+                )
+                new_dur = float(new_dur_dec)
+                if new_dur <= 0:
+                    msg = (
+                        f"Event '{event.event_id}': resulting duration for {order_id}/{task_name} "
+                        f"must be > 0 (old={old_dur}, delta={delta_days})."
+                    )
+                    if event_manager is not None:
+                        event_manager.record_rejection(
+                            scenario_id=batch.scenario_id,
+                            cutoff_day=batch.cutoff_day,
+                            event_id=event.event_id,
+                            event_type=etype.value,
+                            message=msg,
+                            payload=payload,
+                        )
+                    raise EventValidationError(msg)
+                days_to_ticks(new_dur)
+                new_durations = dict(old_order.task_durations_days)
+                new_durations[task_name] = new_dur
+                orders[idx] = replace(old_order, task_durations_days=new_durations)
+                applied_msg = (
+                    f"Updated {order_id}/{task_name} duration {float(old_dur):g}d -> {new_dur:g}d."
+                )
+
+            else:
+                raise EventValidationError(f"Unhandled event_type '{etype.value}'.")
 
             applied.append(event)
             if event_manager is not None:

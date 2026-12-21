@@ -11,7 +11,7 @@ from pathlib import Path
 from chiller_optimizer import __version__
 from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
 from chiller_optimizer.disruption_engine import (
-    D2_SUPPORTED_EVENT_TYPES,
+    SUPPORTED_EVENT_TYPES,
     EventManager,
     PlanningDataUpdater,
     ScheduleReoptimizer,
@@ -367,7 +367,7 @@ def _handle_disrupt(args: argparse.Namespace) -> int:
         Path(args.events),
         existing_order_ids={order.order_id for order in orders_dataset.orders},
         valid_engineer_ids={eng.engineer_id for eng in engineers_dataset.engineers},
-        supported_event_types=D2_SUPPORTED_EVENT_TYPES,
+        supported_event_types=SUPPORTED_EVENT_TYPES,
     )
 
     config = SolverConfig(
