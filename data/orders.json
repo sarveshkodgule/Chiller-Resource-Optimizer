@@ -1,0 +1,62 @@
+{
+  "scenario": "baseline",
+  "start_day": 1,
+  "orders": [
+    {
+      "order_id": "ORD-101",
+      "chiller_type": "50 TR Air-Cooled",
+      "capacity_tr": 50,
+      "priority_weight": 1,
+      "due_day": 10,
+      "task_durations_days": {
+        "Thermal Sizing": 1,
+        "3D CAD Modeling": 2,
+        "Sheet Metal & Piping": 2,
+        "Electrical & PLC": 1,
+        "2D Manufacturing Drawings": 1
+      }
+    },
+    {
+      "order_id": "ORD-102",
+      "chiller_type": "200 TR Water-Cooled Screw",
+      "capacity_tr": 200,
+      "priority_weight": 2,
+      "due_day": 12,
+      "task_durations_days": {
+        "Thermal Sizing": 2,
+        "3D CAD Modeling": 3,
+        "Sheet Metal & Piping": 3,
+        "Electrical & PLC": 2,
+        "2D Manufacturing Drawings": 2
+      }
+    },
+    {
+      "order_id": "ORD-103",
+      "chiller_type": "500 TR Centrifugal",
+      "capacity_tr": 500,
+      "priority_weight": 4,
+      "due_day": 16,
+      "task_durations_days": {
+        "Thermal Sizing": 3,
+        "3D CAD Modeling": 4,
+        "Sheet Metal & Piping": 4,
+        "Electrical & PLC": 3,
+        "2D Manufacturing Drawings": 3
+      }
+    },
+    {
+      "order_id": "ORD-104",
+      "chiller_type": "100 TR Brine Process",
+      "capacity_tr": 100,
+      "priority_weight": 1,
+      "due_day": 15,
+      "task_durations_days": {
+        "Thermal Sizing": 2,
+        "3D CAD Modeling": 2,
+        "Sheet Metal & Piping": 2,
+        "Electrical & PLC": 2,
+        "2D Manufacturing Drawings": 1
+      }
+    }
+  ]
+}

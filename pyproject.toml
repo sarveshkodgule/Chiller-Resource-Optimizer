@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chiller-optimizer"
+version = "0.1.0"
+description = "Chiller design engineering resource allocation optimizer using Google OR-Tools CP-SAT."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # Core optimization/reporting dependencies will be installed and pinned per phase.
+    # Phase 0 baseline uses Python standard library only so input validation and CLI
+    # work immediately across Python 3.11+ environments.
+]
+
+[project.optional-dependencies]
+optimizer = [
+    "ortools>=9.11",
+    "pandas>=2.2",
+    "plotly>=5.24",
+]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[project.scripts]
+chiller-optimizer = "chiller_optimizer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
