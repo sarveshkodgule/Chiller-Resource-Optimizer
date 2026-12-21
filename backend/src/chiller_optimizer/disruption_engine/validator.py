@@ -366,8 +366,16 @@ class EventValidator:
             _require_positive_int(entry, "day", ctx)
             return payload
 
-        if event_type in (EventType.EQUIPMENT_UNAVAILABLE, EventType.SOFTWARE_UNAVAILABLE):
+        if event_type in (
+            EventType.WORKSTATION_UNAVAILABLE,
+            EventType.EQUIPMENT_UNAVAILABLE,
+            EventType.SOFTWARE_UNAVAILABLE,
+        ):
             _require_skill(entry.get("skill"), "skill", ctx)
+            _validate_day_range(entry, ctx)
+            return payload
+
+        if event_type is EventType.SYSTEM_OUTAGE:
             _validate_day_range(entry, ctx)
             return payload
 

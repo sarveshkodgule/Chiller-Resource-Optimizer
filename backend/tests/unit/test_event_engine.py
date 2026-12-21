@@ -40,8 +40,8 @@ class TestEventEnginePhaseD1(unittest.TestCase):
         self.order_ids = {o.order_id for o in self.orders_ds.orders}
         self.engineer_ids = {e.engineer_id for e in self.engineers_ds.engineers}
 
-    def test_all_28_atomic_event_types_defined(self) -> None:
-        self.assertEqual(len(EventType), 28)
+    def test_all_30_atomic_event_types_defined(self) -> None:
+        self.assertEqual(len(EventType), 30)
 
     def test_load_events_scenario2_json(self) -> None:
         batch = load_event_batch(

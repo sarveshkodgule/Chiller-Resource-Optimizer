@@ -8,9 +8,19 @@ from chiller_optimizer.disruption_engine.events import (
     EventValidationError,
 )
 from chiller_optimizer.disruption_engine.manager import EventManager
+from chiller_optimizer.disruption_engine.reoptimizer import (
+    ReoptimizationResult,
+    ScheduleReoptimizer,
+)
+from chiller_optimizer.disruption_engine.updater import (
+    D2_SUPPORTED_EVENT_TYPES,
+    PlanningDataUpdater,
+    PlanningState,
+)
 from chiller_optimizer.disruption_engine.validator import EventValidator, load_event_batch
 
 __all__ = [
+    "D2_SUPPORTED_EVENT_TYPES",
     "DisruptionEvent",
     "DisruptionEventBatch",
     "EventAuditEntry",
@@ -18,5 +28,9 @@ __all__ = [
     "EventType",
     "EventValidationError",
     "EventValidator",
+    "PlanningDataUpdater",
+    "PlanningState",
+    "ReoptimizationResult",
+    "ScheduleReoptimizer",
     "load_event_batch",
 ]

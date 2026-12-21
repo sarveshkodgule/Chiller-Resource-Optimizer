@@ -2,6 +2,15 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.5.0-d2] - 2026-12-21 — Phase D2: Core Event-Driven Disruption Workflow
+
+### Added
+- Added `WORKSTATION_UNAVAILABLE` and `SYSTEM_OUTAGE` to `EventType` (30 total atomic event types).
+- Added `backend/src/chiller_optimizer/disruption_engine/updater.py` (`PlanningState`, `PlanningDataUpdater`, `D2_SUPPORTED_EVENT_TYPES`) supporting immutable application of `ENGINEER_LEAVE`, `MULTIPLE_ENGINEER_LEAVE`, and `NEW_ORDER` with fail-closed rejection of unsupported event types.
+- Added `backend/src/chiller_optimizer/disruption_engine/reoptimizer.py` (`ReoptimizationResult`, `ScheduleReoptimizer`) reusing `partition_baseline_tasks`, `solve_schedule`, and `compare_schedules`.
+- Added `disrupt --events <path>` CLI command outputting dynamically named CSV, metadata JSON, comparison CSV, audit log JSON, and Plotly Gantt HTML.
+- Added `backend/tests/integration/test_event_reoptimization_d2.py` (covering `D01`, `D02`, `D05`, `D26–D31`, `D34`, unsupported-event rejection, CLI end-to-end outputs, and exact Scenario 2 equivalence; **76 total tests passing**).
+
 ## [0.5.0-d1] - 2026-12-21 — Phase D1: Disruption Event Models, Validation & Audit Log
 
 ### Added

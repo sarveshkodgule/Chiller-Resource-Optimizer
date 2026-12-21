@@ -10,7 +10,13 @@ from pathlib import Path
 
 from chiller_optimizer import __version__
 from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
-from chiller_optimizer.disruption_engine import EventManager, load_event_batch
+from chiller_optimizer.disruption_engine import (
+    D2_SUPPORTED_EVENT_TYPES,
+    EventManager,
+    PlanningDataUpdater,
+    ScheduleReoptimizer,
+    load_event_batch,
+)
 from chiller_optimizer.disruption import (
     export_comparison_csv,
     export_management_summary_md,
@@ -354,6 +360,92 @@ def _handle_validate_events(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_disrupt(args: argparse.Namespace) -> int:
+    orders_dataset = load_orders(Path(args.orders))
+    engineers_dataset = load_engineers(Path(args.engineers))
+    batch = load_event_batch(
+        Path(args.events),
+        existing_order_ids={order.order_id for order in orders_dataset.orders},
+        valid_engineer_ids={eng.engineer_id for eng in engineers_dataset.engineers},
+        supported_event_types=D2_SUPPORTED_EVENT_TYPES,
+    )
+
+    config = SolverConfig(
+        horizon_days=args.horizon_days,
+        time_limit_seconds=args.time_limit,
+        random_seed=args.seed,
+    )
+    baseline_result = solve_baseline_schedule(orders_dataset, engineers_dataset, config)
+    output_dir = Path(args.output_dir)
+    prefix = batch.scenario_id
+    metadata_path = output_dir / f"{prefix}_metadata.json"
+    audit_path = output_dir / f"{prefix}_audit.json"
+
+    event_manager = EventManager()
+    if not baseline_result.has_solution:
+        export_schedule_metadata(baseline_result, metadata_path)
+        print(
+            f"ERROR: Baseline solve failed with status '{baseline_result.status.value}': "
+            f"{baseline_result.message}",
+            file=sys.stderr,
+        )
+        return 2
+
+    state = PlanningDataUpdater().apply_batch(
+        orders_dataset,
+        engineers_dataset,
+        batch,
+        event_manager=event_manager,
+    )
+    reopt = ScheduleReoptimizer().reoptimize(
+        baseline_result,
+        state,
+        config,
+        event_manager=event_manager,
+    )
+
+    event_manager.export_audit_log_json(audit_path)
+    export_schedule_metadata(reopt.result, metadata_path)
+
+    if not reopt.result.has_solution:
+        print(
+            f"ERROR: Re-optimization returned status '{reopt.result.status.value}': "
+            f"{reopt.result.message}",
+            file=sys.stderr,
+        )
+        print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
+        return 2
+
+    csv_path = output_dir / f"{prefix}_schedule.csv"
+    comparison_path = output_dir / f"{prefix}_comparison.csv"
+    gantt_path = output_dir / f"{prefix}_gantt.html"
+
+    export_schedule_csv(reopt.result, csv_path)
+    export_comparison_csv(reopt.comparisons, comparison_path)
+    export_gantt_html(
+        reopt.result,
+        state.orders_dataset,
+        state.engineers_dataset,
+        gantt_path,
+        leave_windows=state.leave_windows,
+        replan_boundary_day=float(state.cutoff_day - 1),
+    )
+
+    print(
+        f"Disruption solved: scenario_id='{prefix}' | status={reopt.result.status.value} | "
+        f"horizon={reopt.result.horizon_days}d | "
+        f"weighted_tardiness_days={reopt.result.objective_weighted_tardiness_days:g} | "
+        f"frozen_tasks={len(reopt.freeze_partition.all_frozen)} | "
+        f"wall_time={reopt.result.wall_time_seconds:.3f}s"
+    )
+    print(f"  Schedule CSV   : {csv_path}")
+    print(f"  Metadata JSON  : {metadata_path}")
+    print(f"  Comparison CSV : {comparison_path}")
+    print(f"  Audit Log JSON : {audit_path}")
+    print(f"  Gantt HTML     : {gantt_path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -547,6 +639,50 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional path to export the validated event audit log JSON.",
     )
     validate_events_parser.set_defaults(handler=_handle_validate_events)
+
+    disrupt_parser = subparsers.add_parser(
+        "disrupt",
+        help="Apply a generalized disruption event batch and re-optimize with CP-SAT.",
+    )
+    disrupt_parser.add_argument(
+        "--events",
+        default=str(DEFAULT_EVENTS_PATH),
+        help=f"Path to disruption event batch JSON file (default: {DEFAULT_EVENTS_PATH}).",
+    )
+    disrupt_parser.add_argument(
+        "--orders",
+        default=str(DEFAULT_ORDERS_PATH),
+        help=f"Path to orders JSON file (default: {DEFAULT_ORDERS_PATH}).",
+    )
+    disrupt_parser.add_argument(
+        "--engineers",
+        default=str(DEFAULT_ENGINEERS_PATH),
+        help=f"Path to engineers JSON file (default: {DEFAULT_ENGINEERS_PATH}).",
+    )
+    disrupt_parser.add_argument(
+        "--output-dir",
+        default=str(DEFAULT_OUTPUT_DIR),
+        help=f"Directory for generated outputs (default: {DEFAULT_OUTPUT_DIR}).",
+    )
+    disrupt_parser.add_argument(
+        "--horizon-days",
+        type=int,
+        default=None,
+        help="Planning horizon in working days (default: auto-estimated).",
+    )
+    disrupt_parser.add_argument(
+        "--time-limit",
+        type=float,
+        default=DEFAULT_TIME_LIMIT_SECONDS,
+        help=f"Solver time limit in seconds (default: {DEFAULT_TIME_LIMIT_SECONDS}).",
+    )
+    disrupt_parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_RANDOM_SEED,
+        help=f"Solver random seed (default: {DEFAULT_RANDOM_SEED}).",
+    )
+    disrupt_parser.set_defaults(handler=_handle_disrupt)
 
     return parser
 
