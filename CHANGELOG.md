@@ -2,6 +2,15 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [1.0.0-backend] - 2026-12-21 — Phase D8: Simulation-Backed Mitigations, Reports & Backend Completion
+
+### Added
+- Added `backend/src/chiller_optimizer/disruption_engine/mitigations.py` (`MitigationRecommendation`, `MitigationRecommendationEngine`) evaluating overtime, backup/subcontractor capacity, and due-date negotiation via **actual CP-SAT re-optimization runs** (zero fabricated savings; unevaluated options labeled `NOT_SIMULATED`).
+- Added `backend/src/chiller_optimizer/disruption_engine/reporter.py` (`DisruptionReportGenerator`) generating `<scenario_id>_impact_report.md` and `<scenario_id>_recommendations.md`.
+- Integrated `ImpactAnalyzer`, `ScheduleComparator`, `MitigationRecommendationEngine`, and `DisruptionReportGenerator` into `cli.py` `disrupt --events <path>` (with optional `--skip-mitigation-sims`), producing all 7 outputs dynamically.
+- Added `backend/tests/integration/test_event_d8_reports.py` (**108 total tests passing**).
+- Verified all previous phase PRs (#1–#7) cleanly merged on `main`.
+
 ## [0.5.0-d6-d7] - 2026-12-21 — Phases D6 & D7: Management Mitigations, ImpactAnalyzer & ScheduleComparator
 
 ### Added

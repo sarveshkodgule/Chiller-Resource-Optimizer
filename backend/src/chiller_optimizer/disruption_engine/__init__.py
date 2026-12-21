@@ -14,10 +14,15 @@ from chiller_optimizer.disruption_engine.events import (
 )
 from chiller_optimizer.disruption_engine.impact import ImpactAnalyzer, ImpactReport
 from chiller_optimizer.disruption_engine.manager import EventManager
+from chiller_optimizer.disruption_engine.mitigations import (
+    MitigationRecommendation,
+    MitigationRecommendationEngine,
+)
 from chiller_optimizer.disruption_engine.reoptimizer import (
     ReoptimizationResult,
     ScheduleReoptimizer,
 )
+from chiller_optimizer.disruption_engine.reporter import DisruptionReportGenerator
 from chiller_optimizer.disruption_engine.updater import (
     D2_SUPPORTED_EVENT_TYPES,
     D3_SUPPORTED_EVENT_TYPES,
@@ -40,6 +45,7 @@ __all__ = [
     "D6_SUPPORTED_EVENT_TYPES",
     "DisruptionEvent",
     "DisruptionEventBatch",
+    "DisruptionReportGenerator",
     "EngineerUtilizationRow",
     "EventAuditEntry",
     "EventManager",
@@ -48,6 +54,8 @@ __all__ = [
     "EventValidator",
     "ImpactAnalyzer",
     "ImpactReport",
+    "MitigationRecommendation",
+    "MitigationRecommendationEngine",
     "OvertimeApproval",
     "PlanningDataUpdater",
     "PlanningState",
