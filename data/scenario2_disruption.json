@@ -1,0 +1,29 @@
+{
+  "scenario": "disruption",
+  "replan_start_day": 3,
+  "freeze_completed_through_day": 2,
+  "leave_windows": [
+    {
+      "engineer_id": "E1",
+      "start_day": 3,
+      "end_day": 5,
+      "reason": "Emergency leave"
+    }
+  ],
+  "added_orders": [
+    {
+      "order_id": "ORD-105",
+      "chiller_type": "80 TR Process Chiller",
+      "capacity_tr": 80,
+      "priority_weight": 4,
+      "due_day": 11,
+      "task_durations_days": {
+        "Thermal Sizing": 1,
+        "3D CAD Modeling": 2,
+        "Sheet Metal & Piping": 1,
+        "Electrical & PLC": 1,
+        "2D Manufacturing Drawings": 1
+      }
+    }
+  ]
+}

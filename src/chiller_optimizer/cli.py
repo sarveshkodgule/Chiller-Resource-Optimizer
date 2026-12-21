@@ -9,13 +9,14 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from chiller_optimizer import __version__
-from chiller_optimizer.data_loader import load_engineers, load_orders
+from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
 from chiller_optimizer.models import DataValidationError
 
 logger = logging.getLogger("chiller_optimizer")
 
 DEFAULT_ORDERS_PATH = Path("data/orders.json")
 DEFAULT_ENGINEERS_PATH = Path("data/engineers.json")
+DEFAULT_DISRUPTION_PATH = Path("data/scenario2_disruption.json")
 
 
 def _configure_logging(verbose: bool) -> None:
@@ -30,19 +31,34 @@ def _configure_logging(verbose: bool) -> None:
 def _handle_validate_data(args: argparse.Namespace) -> int:
     orders_dataset = load_orders(Path(args.orders))
     engineers_dataset = load_engineers(Path(args.engineers))
+    disruption_summary = ""
+
+    if args.disruption:
+        disruption_dataset = load_disruption(
+            Path(args.disruption),
+            existing_order_ids={order.order_id for order in orders_dataset.orders},
+            valid_engineer_ids={eng.engineer_id for eng in engineers_dataset.engineers},
+        )
+        disruption_summary = (
+            f", disruption='{disruption_dataset.scenario}' "
+            f"(leave_windows={len(disruption_dataset.leave_windows)}, "
+            f"added_orders={len(disruption_dataset.added_orders)})"
+        )
 
     logger.info(
-        "Validated scenario '%s': %d orders, %d engineers.",
+        "Validated scenario '%s': %d orders, %d engineers%s.",
         orders_dataset.scenario,
         len(orders_dataset.orders),
         len(engineers_dataset.engineers),
+        disruption_summary,
     )
     print(
         f"Data validation passed: scenario='{orders_dataset.scenario}', "
         f"start_day={orders_dataset.start_day}, "
         f"orders={len(orders_dataset.orders)}, "
         f"engineers={len(engineers_dataset.engineers)}, "
-        f"secondary_skill_multiplier={engineers_dataset.secondary_skill_multiplier}."
+        f"secondary_skill_multiplier={engineers_dataset.secondary_skill_multiplier}"
+        f"{disruption_summary}."
     )
     return 0
 
@@ -82,6 +98,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--engineers",
         default=str(DEFAULT_ENGINEERS_PATH),
         help=f"Path to engineers JSON file (default: {DEFAULT_ENGINEERS_PATH}).",
+    )
+    validate_parser.add_argument(
+        "--disruption",
+        default=str(DEFAULT_DISRUPTION_PATH),
+        help=f"Optional path to Scenario 2 disruption JSON file (default: {DEFAULT_DISRUPTION_PATH}).",
     )
     validate_parser.set_defaults(handler=_handle_validate_data)
 

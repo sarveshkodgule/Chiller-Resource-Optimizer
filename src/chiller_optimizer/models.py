@@ -58,3 +58,24 @@ class EngineersDataset:
 
     secondary_skill_multiplier: float
     engineers: tuple[Engineer, ...]
+
+
+@dataclass(frozen=True)
+class LeaveWindow:
+    """Inclusive working-day leave window for an engineer (e.g. Days 3 to 5)."""
+
+    engineer_id: str
+    start_day: int
+    end_day: int
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class DisruptionDataset:
+    """Validated Scenario 2 disruption events (leave windows and added orders)."""
+
+    scenario: str
+    replan_start_day: int
+    freeze_completed_through_day: int
+    leave_windows: tuple[LeaveWindow, ...]
+    added_orders: tuple[Order, ...]

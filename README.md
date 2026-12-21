@@ -25,17 +25,18 @@ Each customer order moves sequentially through five phases:
 ```text
 .
 ├── data/
-│   ├── orders.json          # Scenario 1 baseline orders (ORD-101..ORD-104)
-│   └── engineers.json       # Engineering team skills & capacity limits (E1..E5)
-├── outputs/                 # Generated schedules/charts (ignored by Git)
+│   ├── orders.json                # Scenario 1 baseline orders (ORD-101..ORD-104)
+│   ├── engineers.json             # Engineering team skills & capacity limits (E1..E5)
+│   └── scenario2_disruption.json  # Scenario 2 disruption (E1 leave Days 3–5, ORD-105)
+├── outputs/                       # Generated schedules/charts (ignored by Git)
 ├── src/chiller_optimizer/
 │   ├── __init__.py
-│   ├── __main__.py          # Supports `python -m chiller_optimizer`
-│   ├── models.py            # Typed domain dataclasses and canonical skill names
-│   ├── data_loader.py       # Strict JSON loading and schema validation
-│   └── cli.py               # CLI entry point (`--help`, `validate-data`)
+│   ├── __main__.py                # Supports `python -m chiller_optimizer`
+│   ├── models.py                  # Typed domain dataclasses and canonical skill names
+│   ├── data_loader.py             # Strict JSON loading and schema validation
+│   └── cli.py                     # CLI entry point (`--help`, `validate-data`)
 ├── tests/unit/
-│   └── test_data_loader.py  # Phase 0 automated tests
+│   └── test_data_loader.py        # Phase 0 automated tests
 ├── CHANGELOG.md
 ├── pyproject.toml
 ├── .editorconfig
@@ -44,9 +45,12 @@ Each customer order moves sequentially through five phases:
 
 ## Quick Start (Phase 0)
 
-Phase 0 uses the Python standard library only. From the repository root (PowerShell):
+This repository uses a Python **3.12.0** virtual environment (`.venv`). From the repository root (PowerShell):
 
 ```powershell
+# Activate the Python 3.12 virtual environment
+.\.venv\Scripts\Activate.ps1
+
 # Run CLI without editable install (using src/ on PYTHONPATH)
 $env:PYTHONPATH = "src"
 python -m chiller_optimizer --help
@@ -56,7 +60,7 @@ python -m chiller_optimizer validate-data
 python -m unittest discover -s tests -v
 ```
 
-When using a virtual environment with `pip install -e ".[dev]"` (recommended once Python 3.11/3.12 and dependencies are installed):
+When dev/optimizer extras are installed into `.venv`:
 
 ```powershell
 python -m chiller_optimizer --help
@@ -70,4 +74,4 @@ ruff format --check .
 
 - `data/orders.json`: Contains Scenario 1 orders (`ORD-101` to `ORD-104`), starting Day 1, with sequential task durations in working days (0.5-day increments allowed).
 - `data/engineers.json`: Contains engineers `E1` to `E5`, primary/secondary skills, secondary skill multiplier (`1.25`), and capacity restrictions (`E3` Rohan restricted to `<= 200 TR` for `Thermal Sizing`).
-- Scenario 2 disruption data (`E1` leave Days 3–5, `ORD-105`) will be added in Phase 3.
+- `data/scenario2_disruption.json`: Contains Scenario 2 disruption inputs starting Day 3 (`E1` emergency leave Days 3–5, freeze completed work through Day 2, and added order `ORD-105`).

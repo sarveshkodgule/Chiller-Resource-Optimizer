@@ -10,13 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from chiller_optimizer.cli import main as cli_main
-from chiller_optimizer.data_loader import load_engineers, load_orders
+from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
 from chiller_optimizer.models import CANONICAL_SKILLS, DataValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO_ROOT / "data"
 ORDERS_PATH = DATA_DIR / "orders.json"
 ENGINEERS_PATH = DATA_DIR / "engineers.json"
+DISRUPTION_PATH = DATA_DIR / "scenario2_disruption.json"
 
 
 def _write_json(directory: Path, filename: str, payload: Any) -> Path:
@@ -31,6 +32,9 @@ class TestDataLoader(unittest.TestCase):
     def setUp(self) -> None:
         self.base_orders: dict[str, Any] = json.loads(ORDERS_PATH.read_text(encoding="utf-8"))
         self.base_engineers: dict[str, Any] = json.loads(ENGINEERS_PATH.read_text(encoding="utf-8"))
+        self.base_disruption: dict[str, Any] = json.loads(
+            DISRUPTION_PATH.read_text(encoding="utf-8")
+        )
 
     def test_a1_01_load_source_json(self) -> None:
         orders_ds = load_orders(ORDERS_PATH)
@@ -194,6 +198,79 @@ class TestDataLoader(unittest.TestCase):
             cli_main(["--help"])
         self.assertEqual(ctx.exception.code, 0)
 
+    def test_load_scenario2_disruption_json(self) -> None:
+        orders_ds = load_orders(ORDERS_PATH)
+        engineers_ds = load_engineers(ENGINEERS_PATH)
+        disruption_ds = load_disruption(
+            DISRUPTION_PATH,
+            existing_order_ids={o.order_id for o in orders_ds.orders},
+            valid_engineer_ids={e.engineer_id for e in engineers_ds.engineers},
+        )
+
+        self.assertEqual(disruption_ds.scenario, "disruption")
+        self.assertEqual(disruption_ds.replan_start_day, 3)
+        self.assertEqual(disruption_ds.freeze_completed_through_day, 2)
+        self.assertEqual(len(disruption_ds.leave_windows), 1)
+        leave = disruption_ds.leave_windows[0]
+        self.assertEqual(leave.engineer_id, "E1")
+        self.assertEqual((leave.start_day, leave.end_day), (3, 5))
+
+        self.assertEqual(len(disruption_ds.added_orders), 1)
+        ord_105 = disruption_ds.added_orders[0]
+        self.assertEqual(ord_105.order_id, "ORD-105")
+        self.assertEqual(ord_105.capacity_tr, 80)
+        self.assertEqual(ord_105.priority_weight, 4)
+        self.assertEqual(ord_105.due_day, 11)
+        self.assertEqual(
+            ord_105.task_durations_days,
+            {
+                "Thermal Sizing": 1.0,
+                "3D CAD Modeling": 2.0,
+                "Sheet Metal & Piping": 1.0,
+                "Electrical & PLC": 1.0,
+                "2D Manufacturing Drawings": 1.0,
+            },
+        )
+
+    def test_disruption_duplicate_existing_order_id_rejected(self) -> None:
+        payload = copy.deepcopy(self.base_disruption)
+        payload["added_orders"][0]["order_id"] = "ORD-101"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_json(Path(tmp), "disruption_dup.json", payload)
+            with self.assertRaisesRegex(DataValidationError, "duplicate order_id 'ORD-101'"):
+                load_disruption(path, existing_order_ids={"ORD-101"})
+
+    def test_disruption_unknown_engineer_leave_rejected(self) -> None:
+        payload = copy.deepcopy(self.base_disruption)
+        payload["leave_windows"][0]["engineer_id"] = "E99"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_json(Path(tmp), "disruption_bad_eng.json", payload)
+            with self.assertRaisesRegex(DataValidationError, "unknown engineer_id 'E99'"):
+                load_disruption(path, valid_engineer_ids={"E1", "E2", "E3", "E4", "E5"})
+
+    def test_disruption_invalid_leave_range_rejected(self) -> None:
+        payload = copy.deepcopy(self.base_disruption)
+        payload["leave_windows"][0]["start_day"] = 6
+        payload["leave_windows"][0]["end_day"] = 4
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_json(Path(tmp), "disruption_bad_range.json", payload)
+            with self.assertRaisesRegex(DataValidationError, "cannot be earlier than start_day"):
+                load_disruption(path)
+
+    def test_disruption_invalid_freeze_day_rejected(self) -> None:
+        payload = copy.deepcopy(self.base_disruption)
+        payload["freeze_completed_through_day"] = 3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_json(Path(tmp), "disruption_bad_freeze.json", payload)
+            with self.assertRaisesRegex(
+                DataValidationError, "must be less than 'replan_start_day'"
+            ):
+                load_disruption(path)
+
     def test_cli_validate_data_success(self) -> None:
         code = cli_main(
             [
@@ -202,6 +279,8 @@ class TestDataLoader(unittest.TestCase):
                 str(ORDERS_PATH),
                 "--engineers",
                 str(ENGINEERS_PATH),
+                "--disruption",
+                str(DISRUPTION_PATH),
             ]
         )
         self.assertEqual(code, 0)

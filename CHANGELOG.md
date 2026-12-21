@@ -12,6 +12,12 @@ All notable changes and phase completions for this project are recorded here.
 - Implemented CLI entry point in `src/chiller_optimizer/cli.py` and `__main__.py` supporting `--help`, `--version`, and `validate-data`.
 - Added 17 unit tests in `tests/unit/test_data_loader.py` covering A1-01, A1-02, A1-03, unknown skills, missing fields/tasks, booleans as numbers, skill overlap, missing files, invalid JSON, and CLI exit codes.
 
+### Updated (Phase 0 refinement)
+- Created `.venv` using local Python **3.12.0** (`C:\Users\Sarvesh Kodgule\AppData\Local\Programs\Python\Python312\python.exe`).
+- Added `data/scenario2_disruption.json` with Scenario 2 inputs (`E1` leave Days 3–5, freeze through Day 2, and added order `ORD-105`).
+- Added `LeaveWindow`, `DisruptionDataset`, `load_disruption(...)`, and `--disruption` validation support in `validate-data`, plus 5 new unit tests (22 total).
+- Confirmed brief reference files (`ASSIGNMENT_1_CHILLER_OPTIMIZER.md`, `COMMON_AGENT_WORKFLOW.md`, `README_FOR_CODING_AGENT.md`, PDF guide) stay untracked in Git.
+
 ### Notes & Decisions
-- Environment currently has Python 3.14.2 (`ortools` wheels typically target Python 3.11/3.12). Phase 0 uses Python standard library only so baseline validation works cleanly without external packages.
+- Environment uses Python **3.12.0** inside `.venv` (matching the spec's 3.11/3.12 recommendation for OR-Tools).
 - `ortools`, `pandas`, and `plotly` are declared under `[project.optional-dependencies].optimizer` and will be installed/pinned in Phase 2 when CP-SAT optimization starts.

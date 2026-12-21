@@ -11,8 +11,10 @@ from chiller_optimizer.models import (
     CANONICAL_SKILLS,
     CANONICAL_SKILL_SET,
     DataValidationError,
+    DisruptionDataset,
     Engineer,
     EngineersDataset,
+    LeaveWindow,
     Order,
     OrdersDataset,
 )
@@ -93,6 +95,66 @@ def _validate_skill_name(skill: Any, context: str) -> str:
     return cleaned
 
 
+def _parse_order(
+    entry: Any,
+    context_root: str,
+    index: int,
+    seen_ids: set[str],
+    list_name: str = "orders",
+) -> Order:
+    ctx = f"{context_root} {list_name}[{index}]"
+    if not isinstance(entry, dict):
+        raise DataValidationError(f"{ctx}: expected JSON object, got {type(entry).__name__}.")
+
+    order_id = _require_non_empty_str(entry, "order_id", ctx)
+    ctx = f"{context_root} order '{order_id}'"
+    if order_id in seen_ids:
+        raise DataValidationError(f"{ctx}: duplicate order_id '{order_id}'.")
+    seen_ids.add(order_id)
+
+    chiller_type = _require_non_empty_str(entry, "chiller_type", ctx)
+    capacity_tr = _require_positive_int(entry, "capacity_tr", ctx)
+    priority_weight = _require_positive_int(entry, "priority_weight", ctx)
+    due_day = _require_positive_int(entry, "due_day", ctx)
+
+    raw_durations = _require_key(entry, "task_durations_days", ctx)
+    if not isinstance(raw_durations, dict) or not raw_durations:
+        raise DataValidationError(
+            f"{ctx}: field 'task_durations_days' must be a non-empty object."
+        )
+
+    validated_durations: dict[str, float] = {}
+    for raw_skill, raw_duration in raw_durations.items():
+        skill = _validate_skill_name(raw_skill, f"{ctx} task_durations_days")
+        duration = _require_positive_number(
+            raw_duration,
+            f"task_durations_days['{skill}']",
+            ctx,
+        )
+        if (duration * 2) % 1 != 0:
+            raise DataValidationError(
+                f"{ctx}: duration for '{skill}' must be in 0.5-day increments, "
+                f"got {raw_duration!r}."
+            )
+        validated_durations[skill] = duration
+
+    missing_skills = [skill for skill in CANONICAL_SKILLS if skill not in validated_durations]
+    if missing_skills:
+        raise DataValidationError(
+            f"{ctx}: missing required task durations for: {', '.join(missing_skills)}."
+        )
+
+    ordered_durations = {skill: validated_durations[skill] for skill in CANONICAL_SKILLS}
+    return Order(
+        order_id=order_id,
+        chiller_type=chiller_type,
+        capacity_tr=capacity_tr,
+        priority_weight=priority_weight,
+        due_day=due_day,
+        task_durations_days=ordered_durations,
+    )
+
+
 def load_orders(path: Path) -> OrdersDataset:
     """Load and validate an orders JSON file."""
     raw = _read_json_object(path)
@@ -106,62 +168,10 @@ def load_orders(path: Path) -> OrdersDataset:
         raise DataValidationError(f"{context_root}: field 'orders' must be a non-empty list.")
 
     seen_ids: set[str] = set()
-    orders: list[Order] = []
-
-    for index, entry in enumerate(raw_orders):
-        ctx = f"{context_root} orders[{index}]"
-        if not isinstance(entry, dict):
-            raise DataValidationError(f"{ctx}: expected JSON object, got {type(entry).__name__}.")
-
-        order_id = _require_non_empty_str(entry, "order_id", ctx)
-        ctx = f"{context_root} order '{order_id}'"
-        if order_id in seen_ids:
-            raise DataValidationError(f"{ctx}: duplicate order_id '{order_id}'.")
-        seen_ids.add(order_id)
-
-        chiller_type = _require_non_empty_str(entry, "chiller_type", ctx)
-        capacity_tr = _require_positive_int(entry, "capacity_tr", ctx)
-        priority_weight = _require_positive_int(entry, "priority_weight", ctx)
-        due_day = _require_positive_int(entry, "due_day", ctx)
-
-        raw_durations = _require_key(entry, "task_durations_days", ctx)
-        if not isinstance(raw_durations, dict) or not raw_durations:
-            raise DataValidationError(
-                f"{ctx}: field 'task_durations_days' must be a non-empty object."
-            )
-
-        validated_durations: dict[str, float] = {}
-        for raw_skill, raw_duration in raw_durations.items():
-            skill = _validate_skill_name(raw_skill, f"{ctx} task_durations_days")
-            duration = _require_positive_number(
-                raw_duration,
-                f"task_durations_days['{skill}']",
-                ctx,
-            )
-            if (duration * 2) % 1 != 0:
-                raise DataValidationError(
-                    f"{ctx}: duration for '{skill}' must be in 0.5-day increments, "
-                    f"got {raw_duration!r}."
-                )
-            validated_durations[skill] = duration
-
-        missing_skills = [skill for skill in CANONICAL_SKILLS if skill not in validated_durations]
-        if missing_skills:
-            raise DataValidationError(
-                f"{ctx}: missing required task durations for: {', '.join(missing_skills)}."
-            )
-
-        ordered_durations = {skill: validated_durations[skill] for skill in CANONICAL_SKILLS}
-        orders.append(
-            Order(
-                order_id=order_id,
-                chiller_type=chiller_type,
-                capacity_tr=capacity_tr,
-                priority_weight=priority_weight,
-                due_day=due_day,
-                task_durations_days=ordered_durations,
-            )
-        )
+    orders = [
+        _parse_order(entry, context_root, index, seen_ids, list_name="orders")
+        for index, entry in enumerate(raw_orders)
+    ]
 
     return OrdersDataset(
         scenario=scenario,
@@ -275,4 +285,79 @@ def load_engineers(path: Path) -> EngineersDataset:
     return EngineersDataset(
         secondary_skill_multiplier=multiplier,
         engineers=tuple(engineers),
+    )
+
+
+def load_disruption(
+    path: Path,
+    *,
+    existing_order_ids: set[str] | None = None,
+    valid_engineer_ids: set[str] | None = None,
+) -> DisruptionDataset:
+    """Load and validate a Scenario 2 disruption JSON file."""
+    raw = _read_json_object(path)
+    context_root = f"{path.name}"
+
+    scenario = _require_non_empty_str(raw, "scenario", context_root)
+    replan_start_day = _require_positive_int(raw, "replan_start_day", context_root)
+    freeze_day = _require_key(raw, "freeze_completed_through_day", context_root)
+    if isinstance(freeze_day, bool) or not isinstance(freeze_day, int) or freeze_day < 0:
+        raise DataValidationError(
+            f"{context_root}: field 'freeze_completed_through_day' must be an integer >= 0, "
+            f"got {freeze_day!r}."
+        )
+    if freeze_day >= replan_start_day:
+        raise DataValidationError(
+            f"{context_root}: 'freeze_completed_through_day' ({freeze_day}) must be less than "
+            f"'replan_start_day' ({replan_start_day})."
+        )
+
+    raw_leave = _require_key(raw, "leave_windows", context_root)
+    if not isinstance(raw_leave, list):
+        raise DataValidationError(f"{context_root}: field 'leave_windows' must be a list.")
+
+    leave_windows: list[LeaveWindow] = []
+    for index, entry in enumerate(raw_leave):
+        ctx = f"{context_root} leave_windows[{index}]"
+        if not isinstance(entry, dict):
+            raise DataValidationError(f"{ctx}: expected JSON object, got {type(entry).__name__}.")
+        engineer_id = _require_non_empty_str(entry, "engineer_id", ctx)
+        if valid_engineer_ids is not None and engineer_id not in valid_engineer_ids:
+            raise DataValidationError(
+                f"{ctx}: unknown engineer_id '{engineer_id}'."
+            )
+        start_day = _require_positive_int(entry, "start_day", ctx)
+        end_day = _require_positive_int(entry, "end_day", ctx)
+        if end_day < start_day:
+            raise DataValidationError(
+                f"{ctx}: end_day ({end_day}) cannot be earlier than start_day ({start_day})."
+            )
+        reason = entry.get("reason", "")
+        if not isinstance(reason, str):
+            raise DataValidationError(f"{ctx}: field 'reason' must be a string.")
+        leave_windows.append(
+            LeaveWindow(
+                engineer_id=engineer_id,
+                start_day=start_day,
+                end_day=end_day,
+                reason=reason,
+            )
+        )
+
+    raw_added = _require_key(raw, "added_orders", context_root)
+    if not isinstance(raw_added, list):
+        raise DataValidationError(f"{context_root}: field 'added_orders' must be a list.")
+
+    seen_ids: set[str] = set(existing_order_ids) if existing_order_ids else set()
+    added_orders = [
+        _parse_order(entry, context_root, index, seen_ids, list_name="added_orders")
+        for index, entry in enumerate(raw_added)
+    ]
+
+    return DisruptionDataset(
+        scenario=scenario,
+        replan_start_day=replan_start_day,
+        freeze_completed_through_day=freeze_day,
+        leave_windows=tuple(leave_windows),
+        added_orders=tuple(added_orders),
     )

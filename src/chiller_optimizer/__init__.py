@@ -3,8 +3,10 @@
 from chiller_optimizer.models import (
     CANONICAL_SKILLS,
     DataValidationError,
+    DisruptionDataset,
     Engineer,
     EngineersDataset,
+    LeaveWindow,
     Order,
     OrdersDataset,
 )
@@ -12,8 +14,10 @@ from chiller_optimizer.models import (
 __all__ = [
     "CANONICAL_SKILLS",
     "DataValidationError",
+    "DisruptionDataset",
     "Engineer",
     "EngineersDataset",
+    "LeaveWindow",
     "Order",
     "OrdersDataset",
 ]
