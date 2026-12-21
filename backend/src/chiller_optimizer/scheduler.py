@@ -1,10 +1,13 @@
-"""Google OR-Tools CP-SAT scheduler for Scenario 1 resource allocation.
+"""Google OR-Tools CP-SAT scheduler for baseline and disrupted resource allocation.
 
 Time representation (half-open intervals ``[start_tick, end_tick)``):
 - ``TICKS_PER_DAY = 2`` (each tick = 0.5 working day).
 - Tick 0 = 0.0 elapsed working days (start of Day 1).
 - Tick 2 = 1.0 elapsed working days (end of Day 1 / start of Day 2).
+- Tick 4 = 2.0 elapsed working days (end of Day 2 / start of Day 3).
 - Tick ``2 * d`` = ``d.0`` elapsed working days (end of Day ``d``).
+- Leave window Days ``[start_day, end_day]`` (inclusive) maps to half-open
+  ticks ``[(start_day - 1) * 2, end_day * 2)``.
 - ``tardiness_ticks[o] = max(0, completion_tick[o] - 2 * due_day[o])``.
 
 Objective:
@@ -15,15 +18,17 @@ which is exactly ``2 * sum(priority_weight[o] * tardiness_days[o])``.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 
 from ortools.sat.python import cp_model
 
-from chiller_optimizer.duration import TICKS_PER_DAY
 from chiller_optimizer.eligibility import get_eligible_engineers
 from chiller_optimizer.models import (
     CANONICAL_SKILLS,
+    TICKS_PER_DAY,
     EngineersDataset,
+    LeaveWindow,
     OrdersDataset,
     OrderSummary,
     ScheduledTask,
@@ -33,19 +38,53 @@ from chiller_optimizer.models import (
 
 logger = logging.getLogger("chiller_optimizer.scheduler")
 
-DEFAULT_HORIZON_DAYS: int = 40
 DEFAULT_TIME_LIMIT_SECONDS: float = 30.0
 DEFAULT_RANDOM_SEED: int = 42
+DEFAULT_HORIZON_BUFFER_DAYS: int = 5
 
 
 @dataclass(frozen=True)
 class SolverConfig:
-    """Configuration options for the CP-SAT solver."""
+    """Configuration options for the CP-SAT solver.
 
-    horizon_days: int = DEFAULT_HORIZON_DAYS
+    When ``horizon_days`` is ``None``, a safe upper-bound horizon is estimated
+    automatically from total worst-case task durations, leave windows, and the
+    earliest release tick.
+    """
+
+    horizon_days: int | None = None
     time_limit_seconds: float = DEFAULT_TIME_LIMIT_SECONDS
     random_seed: int = DEFAULT_RANDOM_SEED
     num_search_workers: int = 1
+
+
+def estimate_horizon_days(
+    orders_dataset: OrdersDataset,
+    engineers_dataset: EngineersDataset,
+    *,
+    leave_windows: tuple[LeaveWindow, ...] = (),
+    min_start_tick: int = 0,
+    buffer_days: int = DEFAULT_HORIZON_BUFFER_DAYS,
+) -> int:
+    """Estimate a safe planning horizon (days) large enough for sequential work."""
+    total_worst_case_ticks = 0
+    for order in orders_dataset.orders:
+        for skill in CANONICAL_SKILLS:
+            eligible = get_eligible_engineers(order, skill, engineers_dataset)
+            if eligible:
+                max_dur = max(d.duration_ticks for d in eligible if d.duration_ticks is not None)
+                total_worst_case_ticks += max_dur
+
+    total_leave_ticks = sum(
+        (leave.end_day - leave.start_day + 1) * TICKS_PER_DAY
+        for leave in leave_windows
+    )
+    max_due_tick = max((order.due_day * TICKS_PER_DAY for order in orders_dataset.orders), default=0)
+    worst_case_end_tick = max(
+        min_start_tick + total_worst_case_ticks + total_leave_ticks,
+        max_due_tick,
+    )
+    return int(math.ceil(worst_case_end_tick / TICKS_PER_DAY)) + buffer_days
 
 
 def _map_solver_status(status_code: int) -> SolverStatus:
@@ -59,19 +98,36 @@ def _map_solver_status(status_code: int) -> SolverStatus:
     return mapping.get(status_code, SolverStatus.UNKNOWN)
 
 
-def solve_baseline_schedule(
+def solve_schedule(
     orders_dataset: OrdersDataset,
     engineers_dataset: EngineersDataset,
     config: SolverConfig | None = None,
+    *,
+    leave_windows: tuple[LeaveWindow, ...] = (),
+    frozen_tasks: tuple[ScheduledTask, ...] = (),
+    min_unfrozen_start_tick: int = 0,
 ) -> ScheduleResult:
-    """Build and solve the Scenario 1 CP-SAT scheduling model."""
+    """Build and solve a CP-SAT scheduling model with optional leave/freeze rules."""
     cfg = config or SolverConfig()
-    if cfg.horizon_days <= 0:
-        raise ValueError(f"horizon_days must be > 0, got {cfg.horizon_days}.")
     if cfg.time_limit_seconds <= 0:
         raise ValueError(f"time_limit_seconds must be > 0, got {cfg.time_limit_seconds}.")
+    if cfg.horizon_days is not None and cfg.horizon_days <= 0:
+        raise ValueError(f"horizon_days must be > 0, got {cfg.horizon_days}.")
 
-    horizon_ticks = cfg.horizon_days * TICKS_PER_DAY
+    if cfg.horizon_days is not None:
+        horizon_days = cfg.horizon_days
+    else:
+        horizon_days = estimate_horizon_days(
+            orders_dataset,
+            engineers_dataset,
+            leave_windows=leave_windows,
+            min_start_tick=min_unfrozen_start_tick,
+        )
+
+    horizon_ticks = horizon_days * TICKS_PER_DAY
+    frozen_map: dict[tuple[str, str], ScheduledTask] = {
+        (task.order_id, task.task_name): task for task in frozen_tasks
+    }
     model = cp_model.CpModel()
 
     task_start: dict[tuple[str, str], cp_model.IntVar] = {}
@@ -81,16 +137,79 @@ def solve_baseline_schedule(
     }
     assignment_vars: dict[tuple[str, str, str], tuple[cp_model.IntVar, int, bool]] = {}
 
+    # Add leave windows as fixed non-movable intervals on each engineer's timeline.
+    for idx, leave in enumerate(leave_windows):
+        if leave.engineer_id not in engineer_intervals:
+            return ScheduleResult(
+                scenario=orders_dataset.scenario,
+                status=SolverStatus.INFEASIBLE,
+                horizon_days=horizon_days,
+                time_limit_seconds=cfg.time_limit_seconds,
+                random_seed=cfg.random_seed,
+                wall_time_seconds=0.0,
+                objective_weighted_tardiness_ticks=None,
+                objective_weighted_tardiness_days=None,
+                tasks=(),
+                order_summaries=(),
+                message=f"Leave window references unknown engineer '{leave.engineer_id}'.",
+            )
+        leave_start_tick = (leave.start_day - 1) * TICKS_PER_DAY
+        leave_end_tick = leave.end_day * TICKS_PER_DAY
+        leave_dur_ticks = leave_end_tick - leave_start_tick
+        if leave_dur_ticks > 0:
+            fixed_leave = model.NewFixedSizeIntervalVar(
+                leave_start_tick,
+                leave_dur_ticks,
+                f"leave_{leave.engineer_id}_{idx}",
+            )
+            engineer_intervals[leave.engineer_id].append(fixed_leave)
+
     for order in orders_dataset.orders:
         prev_end: cp_model.IntVar | None = None
         for skill in CANONICAL_SKILLS:
             key = (order.order_id, skill)
+            frozen = frozen_map.get(key)
+
+            if frozen is not None:
+                if frozen.end_tick > horizon_ticks:
+                    return ScheduleResult(
+                        scenario=orders_dataset.scenario,
+                        status=SolverStatus.INFEASIBLE,
+                        horizon_days=horizon_days,
+                        time_limit_seconds=cfg.time_limit_seconds,
+                        random_seed=cfg.random_seed,
+                        wall_time_seconds=0.0,
+                        objective_weighted_tardiness_ticks=None,
+                        objective_weighted_tardiness_days=None,
+                        tasks=(),
+                        order_summaries=(),
+                        message=(
+                            f"Horizon of {horizon_days} days is too short for frozen task "
+                            f"'{frozen.order_id}/{frozen.task_name}'."
+                        ),
+                    )
+                start_var = model.NewConstant(frozen.start_tick)
+                end_var = model.NewConstant(frozen.end_tick)
+                task_start[key] = start_var
+                task_end[key] = end_var
+                if prev_end is not None:
+                    model.Add(start_var >= prev_end)
+                prev_end = end_var
+
+                fixed_interval = model.NewFixedSizeIntervalVar(
+                    frozen.start_tick,
+                    frozen.duration_ticks,
+                    f"frozen_{order.order_id}_{skill}_{frozen.assigned_engineer}",
+                )
+                engineer_intervals[frozen.assigned_engineer].append(fixed_interval)
+                continue
+
             eligible_decisions = get_eligible_engineers(order, skill, engineers_dataset)
             if not eligible_decisions:
                 return ScheduleResult(
                     scenario=orders_dataset.scenario,
                     status=SolverStatus.INFEASIBLE,
-                    horizon_days=cfg.horizon_days,
+                    horizon_days=horizon_days,
                     time_limit_seconds=cfg.time_limit_seconds,
                     random_seed=cfg.random_seed,
                     wall_time_seconds=0.0,
@@ -103,8 +222,27 @@ def solve_baseline_schedule(
                     ),
                 )
 
-            start_var = model.NewIntVar(0, horizon_ticks, f"start_{order.order_id}_{skill}")
-            end_var = model.NewIntVar(0, horizon_ticks, f"end_{order.order_id}_{skill}")
+            lb_start = min_unfrozen_start_tick
+            if lb_start > horizon_ticks:
+                return ScheduleResult(
+                    scenario=orders_dataset.scenario,
+                    status=SolverStatus.INFEASIBLE,
+                    horizon_days=horizon_days,
+                    time_limit_seconds=cfg.time_limit_seconds,
+                    random_seed=cfg.random_seed,
+                    wall_time_seconds=0.0,
+                    objective_weighted_tardiness_ticks=None,
+                    objective_weighted_tardiness_days=None,
+                    tasks=(),
+                    order_summaries=(),
+                    message=(
+                        f"Horizon of {horizon_days} days is earlier than release tick "
+                        f"{lb_start}."
+                    ),
+                )
+
+            start_var = model.NewIntVar(lb_start, horizon_ticks, f"start_{order.order_id}_{skill}")
+            end_var = model.NewIntVar(lb_start, horizon_ticks, f"end_{order.order_id}_{skill}")
             task_start[key] = start_var
             task_end[key] = end_var
 
@@ -116,17 +254,21 @@ def solve_baseline_schedule(
             for decision in eligible_decisions:
                 assert decision.duration_ticks is not None
                 dur_ticks = decision.duration_ticks
-                if dur_ticks > horizon_ticks:
+                if lb_start + dur_ticks > horizon_ticks:
                     continue
 
                 assign_bool = model.NewBoolVar(
                     f"assign_{order.order_id}_{skill}_{decision.engineer_id}"
                 )
                 opt_start = model.NewIntVar(
-                    0, horizon_ticks - dur_ticks, f"opt_s_{order.order_id}_{skill}_{decision.engineer_id}"
+                    lb_start,
+                    horizon_ticks - dur_ticks,
+                    f"opt_s_{order.order_id}_{skill}_{decision.engineer_id}",
                 )
                 opt_end = model.NewIntVar(
-                    dur_ticks, horizon_ticks, f"opt_e_{order.order_id}_{skill}_{decision.engineer_id}"
+                    lb_start + dur_ticks,
+                    horizon_ticks,
+                    f"opt_e_{order.order_id}_{skill}_{decision.engineer_id}",
                 )
                 opt_interval = model.NewOptionalIntervalVar(
                     opt_start,
@@ -151,7 +293,7 @@ def solve_baseline_schedule(
                 return ScheduleResult(
                     scenario=orders_dataset.scenario,
                     status=SolverStatus.INFEASIBLE,
-                    horizon_days=cfg.horizon_days,
+                    horizon_days=horizon_days,
                     time_limit_seconds=cfg.time_limit_seconds,
                     random_seed=cfg.random_seed,
                     wall_time_seconds=0.0,
@@ -160,19 +302,18 @@ def solve_baseline_schedule(
                     tasks=(),
                     order_summaries=(),
                     message=(
-                        f"Horizon of {cfg.horizon_days} days is too short for "
+                        f"Horizon of {horizon_days} days is too short for "
                         f"order '{order.order_id}' task '{skill}'."
                     ),
                 )
 
             model.AddExactlyOne(option_bools)
 
-    for engineer_id, intervals in engineer_intervals.items():
+    for intervals in engineer_intervals.values():
         if len(intervals) > 1:
             model.AddNoOverlap(intervals)
 
     final_skill = CANONICAL_SKILLS[-1]
-    tardiness_vars: dict[str, cp_model.IntVar] = {}
     weighted_terms: list[cp_model.LinearExpr] = []
 
     for order in orders_dataset.orders:
@@ -180,7 +321,6 @@ def solve_baseline_schedule(
         due_tick = order.due_day * TICKS_PER_DAY
         tardiness_var = model.NewIntVar(0, horizon_ticks, f"tardiness_{order.order_id}")
         model.Add(tardiness_var >= completion_var - due_tick)
-        tardiness_vars[order.order_id] = tardiness_var
         weighted_terms.append(order.priority_weight * tardiness_var)
 
     model.Minimize(sum(weighted_terms))
@@ -203,7 +343,7 @@ def solve_baseline_schedule(
         return ScheduleResult(
             scenario=orders_dataset.scenario,
             status=status,
-            horizon_days=cfg.horizon_days,
+            horizon_days=horizon_days,
             time_limit_seconds=cfg.time_limit_seconds,
             random_seed=cfg.random_seed,
             wall_time_seconds=wall_time,
@@ -218,6 +358,11 @@ def solve_baseline_schedule(
     for order in orders_dataset.orders:
         for skill in CANONICAL_SKILLS:
             key = (order.order_id, skill)
+            frozen = frozen_map.get(key)
+            if frozen is not None:
+                scheduled_tasks.append(frozen)
+                continue
+
             assigned_engineer: str | None = None
             assigned_duration_ticks = 0
             assigned_secondary = False
@@ -267,8 +412,11 @@ def solve_baseline_schedule(
     obj_days = obj_ticks / TICKS_PER_DAY
 
     logger.info(
-        "Solver finished: status=%s, weighted_tardiness_days=%.1f, wall_time=%.3fs.",
+        "Solver finished: scenario=%s, status=%s, horizon=%dd, weighted_tardiness_days=%.1f, "
+        "wall_time=%.3fs.",
+        orders_dataset.scenario,
         status.value,
+        horizon_days,
         obj_days,
         wall_time,
     )
@@ -276,7 +424,7 @@ def solve_baseline_schedule(
     return ScheduleResult(
         scenario=orders_dataset.scenario,
         status=status,
-        horizon_days=cfg.horizon_days,
+        horizon_days=horizon_days,
         time_limit_seconds=cfg.time_limit_seconds,
         random_seed=cfg.random_seed,
         wall_time_seconds=wall_time,
@@ -286,3 +434,12 @@ def solve_baseline_schedule(
         order_summaries=tuple(order_summaries),
         message="Schedule solved successfully.",
     )
+
+
+def solve_baseline_schedule(
+    orders_dataset: OrdersDataset,
+    engineers_dataset: EngineersDataset,
+    config: SolverConfig | None = None,
+) -> ScheduleResult:
+    """Build and solve the Scenario 1 CP-SAT scheduling model."""
+    return solve_schedule(orders_dataset, engineers_dataset, config)

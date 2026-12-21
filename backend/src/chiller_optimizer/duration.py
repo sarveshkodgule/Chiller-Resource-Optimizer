@@ -5,22 +5,31 @@ from __future__ import annotations
 import math
 from decimal import ROUND_CEILING, Decimal
 
-TICKS_PER_DAY: int = 2
+from chiller_optimizer.models import TICKS_PER_DAY
+
+
+def coordinate_to_ticks(day: float) -> int:
+    """Convert a non-negative working-day coordinate (0.5-day increments) to ticks."""
+    if isinstance(day, bool) or not isinstance(day, (int, float)):
+        raise ValueError(f"Day coordinate must be a number, got {day!r}.")
+    if not math.isfinite(day) or day < 0:
+        raise ValueError(f"Day coordinate must be finite and >= 0, got {day!r}.")
+
+    ticks_dec = Decimal(str(day)) * TICKS_PER_DAY
+    if ticks_dec != int(ticks_dec):
+        raise ValueError(
+            f"Day coordinate must be in 0.5-day increments, got {day!r}."
+        )
+    return int(ticks_dec)
 
 
 def days_to_ticks(days: float) -> int:
-    """Convert working days (in 0.5-day increments) to integer half-day ticks."""
+    """Convert positive working-day duration (in 0.5-day increments) to integer ticks."""
     if isinstance(days, bool) or not isinstance(days, (int, float)):
         raise ValueError(f"Duration days must be a number, got {days!r}.")
     if not math.isfinite(days) or days <= 0:
         raise ValueError(f"Duration days must be finite and > 0, got {days!r}.")
-
-    ticks_dec = Decimal(str(days)) * TICKS_PER_DAY
-    if ticks_dec != int(ticks_dec):
-        raise ValueError(
-            f"Duration days must be in 0.5-day increments, got {days!r}."
-        )
-    return int(ticks_dec)
+    return coordinate_to_ticks(days)
 
 
 def ticks_to_days(ticks: int) -> float:

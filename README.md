@@ -12,12 +12,13 @@ Each customer order moves sequentially through five phases:
 
 ## Current Status
 
-**Phase 2 — Scenario 1 CP-SAT Optimizer** (complete, awaiting manual confirmation).
+**Phase 3 — Audit Cleanup & Scenario 2 Disruption Replanning** (complete, awaiting manual confirmation).
 
 - [x] Phase 0: Repository skeleton (`backend/` + `frontend/`), JSON source data (Scenario 1 + Scenario 2), typed models, strict input validation, CLI `--help` / `validate-data`, automated tests.
 - [x] Phase 1: Canonical `Skill` enum, exact `Decimal` duration rounding (`1.25x` rounded up to `0.5` day) + half-day ticks, capacity-aware eligibility resolver with reason codes, `diagnose-eligibility` CLI command, and unit tests.
 - [x] Phase 2: Google OR-Tools CP-SAT optimizer (`solve --scenario baseline`), independent CSV validator (`validate-output --scenario baseline`), Plotly Gantt HTML export, metadata JSON, and integration tests A1-11..A1-15 & A1-21.
-- [ ] Phase 3: Scenario 2 disruption replanning (freeze Days 1–2, E1 leave Days 3–5, add ORD-105).
+- [x] Phase 3: Audit cleanup fixes (dynamic multiplier label, `TICKS_PER_DAY` reuse, `coordinate_to_ticks`, auto-horizon estimator, dynamic-data tests) + Scenario 2 disruption replanning (`disruption.py`, Days 1–2 freeze, E1 leave Days 3–5, `ORD-105`, comparison CSV, management summary MD, leave/replan Gantt overlays, tests A1-16..A1-18).
+- [ ] Phase 4: Metrics, hardening, and final delivery.
 - [ ] Phase 4: Reporting, hardening, final documentation, and delivery.
 
 ## Project Structure
@@ -37,13 +38,14 @@ Each customer order moves sequentially through five phases:
 │   │   ├── data_loader.py             # Strict JSON loading and schema validation
 │   │   ├── duration.py                # Primary/secondary rounding & half-day ticks
 │   │   ├── eligibility.py             # Skill/capacity eligibility resolver
-│   │   ├── scheduler.py               # Google OR-Tools CP-SAT optimizer
+│   │   ├── scheduler.py               # CP-SAT optimizer (auto-horizon, leave & freeze)
+│   │   ├── disruption.py              # Freeze, replan, comparison & management summary
 │   │   ├── export.py                  # CSV/JSON export & independent schedule validator
 │   │   ├── visualization.py           # Plotly HTML Gantt chart generator
 │   │   └── cli.py                     # CLI (`validate-data`, `diagnose-eligibility`, `solve`, `validate-output`)
 │   ├── tests/
-│   │   ├── unit/                      # Phase 0 & Phase 1 unit tests
-│   │   └── integration/               # Phase 2 CP-SAT solver & export tests
+│   │   ├── unit/                      # Phase 0, Phase 1 & dynamic-data unit tests
+│   │   └── integration/               # Phase 2 & Phase 3 solver/disruption tests
 │   ├── pyproject.toml
 │   └── README.md
 ├── frontend/

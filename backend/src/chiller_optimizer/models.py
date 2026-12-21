@@ -20,6 +20,8 @@ CANONICAL_SKILLS: tuple[str, ...] = tuple(skill.value for skill in Skill)
 
 CANONICAL_SKILL_SET: frozenset[str] = frozenset(CANONICAL_SKILLS)
 
+TICKS_PER_DAY: int = 2
+
 
 class EligibilityReasonCode(StrEnum):
     """Structured reason codes returned by the eligibility resolver."""
@@ -142,15 +144,15 @@ class ScheduledTask:
 
     @property
     def start_day(self) -> float:
-        return self.start_tick / 2.0
+        return self.start_tick / TICKS_PER_DAY
 
     @property
     def end_day(self) -> float:
-        return self.end_tick / 2.0
+        return self.end_tick / TICKS_PER_DAY
 
     @property
     def duration_days(self) -> float:
-        return self.duration_ticks / 2.0
+        return self.duration_ticks / TICKS_PER_DAY
 
 
 @dataclass(frozen=True)
