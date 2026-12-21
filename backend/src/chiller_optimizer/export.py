@@ -8,12 +8,15 @@ from pathlib import Path
 
 import pandas as pd
 
-from chiller_optimizer.duration import days_to_ticks
+from chiller_optimizer.duration import coordinate_to_ticks, ticks_to_days
 from chiller_optimizer.eligibility import evaluate_eligibility
 from chiller_optimizer.models import (
     CANONICAL_SKILLS,
+    TICKS_PER_DAY,
     EngineersDataset,
+    LeaveWindow,
     OrdersDataset,
+    ScheduledTask,
     ScheduleResult,
 )
 
@@ -91,6 +94,9 @@ def validate_schedule_csv(
     csv_path: Path,
     orders_dataset: OrdersDataset,
     engineers_dataset: EngineersDataset,
+    *,
+    leave_windows: tuple[LeaveWindow, ...] = (),
+    frozen_tasks: tuple[ScheduledTask, ...] = (),
 ) -> ValidationReport:
     """Independently validate an exported schedule CSV against all hard rules."""
     if not csv_path.exists():
@@ -182,8 +188,8 @@ def validate_schedule_csv(
                 f"({end_day} - {start_day} != {duration_days})."
             )
 
-        start_tick = 0 if start_day == 0 else days_to_ticks(start_day)
-        end_tick = days_to_ticks(end_day)
+        start_tick = coordinate_to_ticks(start_day)
+        end_tick = coordinate_to_ticks(end_day)
         seen_pairs[pair] = (start_tick, end_tick)
         intervals_by_engineer[engineer_id].append((start_tick, end_tick, order_id, task_name))
 
@@ -202,8 +208,8 @@ def validate_schedule_csv(
                 if next_start < prev_end:
                     errors.append(
                         f"Precedence violated for {order.order_id}: "
-                        f"'{CANONICAL_SKILLS[i + 1]}' starts at {next_start / 2} "
-                        f"before '{CANONICAL_SKILLS[i]}' ends at {prev_end / 2}."
+                        f"'{CANONICAL_SKILLS[i + 1]}' starts at {ticks_to_days(next_start)} "
+                        f"before '{CANONICAL_SKILLS[i]}' ends at {ticks_to_days(prev_end)}."
                     )
 
     # Check no engineer overlaps using half-open [start, end) intervals.
@@ -215,8 +221,42 @@ def validate_schedule_csv(
             if nxt[0] < curr[1]:
                 errors.append(
                     f"Engineer overlap for {engineer_id}: "
-                    f"{curr[2]}/{curr[3]} [{curr[0] / 2}, {curr[1] / 2}) overlaps "
-                    f"{nxt[2]}/{nxt[3]} [{nxt[0] / 2}, {nxt[1] / 2})."
+                    f"{curr[2]}/{curr[3]} [{ticks_to_days(curr[0])}, {ticks_to_days(curr[1])}) overlaps "
+                    f"{nxt[2]}/{nxt[3]} [{ticks_to_days(nxt[0])}, {ticks_to_days(nxt[1])})."
+                )
+
+    # Check no task overlaps an engineer leave window.
+    for leave in leave_windows:
+        leave_start_tick = (leave.start_day - 1) * TICKS_PER_DAY
+        leave_end_tick = leave.end_day * TICKS_PER_DAY
+        for start_tick, end_tick, order_id, task_name in intervals_by_engineer.get(
+            leave.engineer_id, []
+        ):
+            if start_tick < leave_end_tick and end_tick > leave_start_tick:
+                errors.append(
+                    f"Leave conflict for {leave.engineer_id}: {order_id}/{task_name} "
+                    f"[{ticks_to_days(start_tick)}, {ticks_to_days(end_tick)}) overlaps leave "
+                    f"Days {leave.start_day}-{leave.end_day}."
+                )
+
+    # Check frozen tasks remain identical (order, task, engineer, start, end).
+    if frozen_tasks:
+        df_lookup = {
+            (str(r["Order_ID"]), str(r["Task_Name"])): (
+                str(r["Assigned_Engineer"]),
+                coordinate_to_ticks(float(r["Start_Day"])),
+                coordinate_to_ticks(float(r["End_Day"])),
+            )
+            for _, r in df.iterrows()
+        }
+        for frozen in frozen_tasks:
+            key = (frozen.order_id, frozen.task_name)
+            actual = df_lookup.get(key)
+            expected = (frozen.assigned_engineer, frozen.start_tick, frozen.end_tick)
+            if actual != expected:
+                errors.append(
+                    f"Frozen task modified for {frozen.order_id}/{frozen.task_name}: "
+                    f"expected {expected}, got {actual}."
                 )
 
     # Recompute priority-weighted order tardiness independently.
@@ -225,7 +265,7 @@ def validate_schedule_csv(
     for order in orders_dataset.orders:
         final_pair = (order.order_id, final_skill)
         if final_pair in seen_pairs:
-            completion_day = seen_pairs[final_pair][1] / 2.0
+            completion_day = ticks_to_days(seen_pairs[final_pair][1])
             tardiness = max(0.0, completion_day - order.due_day)
             total_weighted_tardiness += order.priority_weight * tardiness
 

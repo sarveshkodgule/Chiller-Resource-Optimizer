@@ -6,7 +6,12 @@ from pathlib import Path
 
 import plotly.graph_objects as go
 
-from chiller_optimizer.models import EngineersDataset, OrdersDataset, ScheduleResult
+from chiller_optimizer.models import (
+    EngineersDataset,
+    LeaveWindow,
+    OrdersDataset,
+    ScheduleResult,
+)
 
 ORDER_COLORS: tuple[str, ...] = (
     "#2563EB",  # Blue
@@ -25,6 +30,8 @@ def export_gantt_html(
     output_path: Path,
     *,
     title: str | None = None,
+    leave_windows: tuple[LeaveWindow, ...] = (),
+    replan_boundary_day: float | None = None,
 ) -> Path:
     """Render an engineer-by-day horizontal Gantt chart to standalone HTML."""
     if not result.has_solution:
@@ -49,7 +56,11 @@ def export_gantt_html(
         eng_label = engineer_labels.get(task.assigned_engineer, task.assigned_engineer)
         order = order_meta.get(task.order_id)
         due_day = order.due_day if order else "?"
-        skill_tier = "Secondary (1.25x)" if task.is_secondary_skill else "Primary (1.0x)"
+        skill_tier = (
+            f"Secondary ({engineers_dataset.secondary_skill_multiplier:g}x)"
+            if task.is_secondary_skill
+            else "Primary (1.0x)"
+        )
         show_legend = task.order_id not in seen_legend
         seen_legend.add(task.order_id)
 
@@ -78,6 +89,42 @@ def export_gantt_html(
                 textposition="inside",
                 insidetextanchor="middle",
             )
+        )
+
+    for leave in leave_windows:
+        eng_label = engineer_labels.get(leave.engineer_id, leave.engineer_id)
+        leave_start = float(leave.start_day - 1)
+        leave_duration = float(leave.end_day - leave.start_day + 1)
+        fig.add_trace(
+            go.Bar(
+                x=[leave_duration],
+                y=[eng_label],
+                base=[leave_start],
+                orientation="h",
+                name="Leave",
+                legendgroup="leave",
+                showlegend=False,
+                marker_color="rgba(239, 68, 68, 0.28)",
+                marker_line_color="rgba(220, 38, 38, 0.8)",
+                marker_line_width=1.5,
+                hovertemplate=(
+                    f"<b>Leave</b> — {eng_label}<br>"
+                    f"Days {leave.start_day}–{leave.end_day} ({leave.reason})<extra></extra>"
+                ),
+                text=f"LEAVE ({leave.reason})" if leave.reason else "LEAVE",
+                textposition="inside",
+                insidetextanchor="middle",
+            )
+        )
+
+    if replan_boundary_day is not None:
+        fig.add_vline(
+            x=replan_boundary_day,
+            line_dash="dash",
+            line_color="#111827",
+            line_width=2,
+            annotation_text=f"Replan Start (Day {replan_boundary_day + 1:g})",
+            annotation_position="top right",
         )
 
     chart_title = title or (

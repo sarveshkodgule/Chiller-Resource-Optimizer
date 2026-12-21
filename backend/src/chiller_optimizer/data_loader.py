@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from chiller_optimizer.duration import days_to_ticks
 from chiller_optimizer.models import (
     CANONICAL_SKILLS,
     CANONICAL_SKILL_SET,
@@ -131,11 +132,13 @@ def _parse_order(
             f"task_durations_days['{skill}']",
             ctx,
         )
-        if (duration * 2) % 1 != 0:
+        try:
+            days_to_ticks(duration)
+        except ValueError as exc:
             raise DataValidationError(
                 f"{ctx}: duration for '{skill}' must be in 0.5-day increments, "
                 f"got {raw_duration!r}."
-            )
+            ) from exc
         validated_durations[skill] = duration
 
     missing_skills = [skill for skill in CANONICAL_SKILLS if skill not in validated_durations]

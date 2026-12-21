@@ -2,6 +2,27 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.4.0] - 2026-12-21 — Audit Cleanup & Phase 3: Scenario 2 Disruption Replanning
+
+### Fixed / Refactored (from Phase 0 Audit)
+- Replaced hardcoded `"Secondary (1.25x)"` hover label in `visualization.py` with dynamic `engineers_dataset.secondary_skill_multiplier`.
+- Centralized `TICKS_PER_DAY = 2` in `models.py` and reused it in `models.py`, `duration.py`, `scheduler.py`, `disruption.py`, and `export.py`.
+- Added `coordinate_to_ticks(day)` accepting `>= 0` in `duration.py` and reused it in `export.py` (removing `start_day == 0` workaround).
+- Reused `Decimal`-based `days_to_ticks` inside `data_loader.py` instead of float modulo `(duration * 2) % 1 != 0`.
+- Added `estimate_horizon_days(...)` auto-horizon estimator in `scheduler.py` (`SolverConfig.horizon_days=None` default).
+
+### Added (Phase 3)
+- Extended `scheduler.py` with fixed non-movable `leave_windows` intervals, immutable `frozen_tasks`, and `min_unfrozen_start_tick`.
+- Extended `export.py` `validate_schedule_csv` to independently verify leave non-overlap and exact frozen-task equality.
+- Extended `visualization.py` with red leave-window overlays and dashed replan-boundary vertical marker.
+- Added `backend/src/chiller_optimizer/disruption.py` (`partition_baseline_tasks`, `solve_disruption_schedule`, `compare_schedules`, `export_comparison_csv`, `export_management_summary_md`).
+- Enabled `solve --scenario disruption` and `validate-output --scenario disruption` in `cli.py`, exporting metadata JSON even on infeasible baseline/disruption solves.
+- Added `backend/tests/unit/test_dynamic_data.py` and `backend/tests/integration/test_disruption.py` (58 total tests passing).
+
+### Verified Scenario 2 Result
+- Baseline (`OPTIMAL`, auto-horizon `57d`): weighted tardiness **`12.5` days**.
+- Disruption (`OPTIMAL`, auto-horizon `70d`, `frozen_tasks=2`): weighted tardiness **`30.0` days** (`ORD-101`: +0.5d, `ORD-102`: +1.5d, `ORD-103`: +4d, `ORD-104`: -1.5d, `ORD-105`: completed Day `10.5` vs due `11`).
+
 ## [0.3.0] - 2026-12-21 — Phase 2: Scenario 1 CP-SAT Optimizer
 
 ### Added

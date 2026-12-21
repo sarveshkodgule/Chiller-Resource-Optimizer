@@ -10,15 +10,20 @@ from pathlib import Path
 
 from chiller_optimizer import __version__
 from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
+from chiller_optimizer.disruption import (
+    export_comparison_csv,
+    export_management_summary_md,
+    partition_baseline_tasks,
+    solve_disruption_schedule,
+)
 from chiller_optimizer.eligibility import get_eligibility_matrix
 from chiller_optimizer.export import (
     export_schedule_csv,
     export_schedule_metadata,
     validate_schedule_csv,
 )
-from chiller_optimizer.models import CANONICAL_SKILLS, DataValidationError
+from chiller_optimizer.models import CANONICAL_SKILLS, TICKS_PER_DAY, DataValidationError
 from chiller_optimizer.scheduler import (
-    DEFAULT_HORIZON_DAYS,
     DEFAULT_RANDOM_SEED,
     DEFAULT_TIME_LIMIT_SECONDS,
     SolverConfig,
@@ -134,12 +139,6 @@ def _handle_diagnose_eligibility(args: argparse.Namespace) -> int:
 
 
 def _handle_solve(args: argparse.Namespace) -> int:
-    if args.scenario != "baseline":
-        raise DataValidationError(
-            f"Scenario '{args.scenario}' is not implemented yet in Phase 2 "
-            "(available: baseline)."
-        )
-
     orders_dataset = load_orders(Path(args.orders))
     engineers_dataset = load_engineers(Path(args.engineers))
     config = SolverConfig(
@@ -147,56 +146,172 @@ def _handle_solve(args: argparse.Namespace) -> int:
         time_limit_seconds=args.time_limit,
         random_seed=args.seed,
     )
-
-    result = solve_baseline_schedule(orders_dataset, engineers_dataset, config)
     output_dir = Path(args.output_dir)
-    csv_path = output_dir / "scenario1_schedule.csv"
-    metadata_path = output_dir / "scenario1_metadata.json"
-    gantt_path = output_dir / "scenario1_gantt.html"
 
-    export_schedule_metadata(result, metadata_path)
+    baseline_result = solve_baseline_schedule(orders_dataset, engineers_dataset, config)
 
-    if not result.has_solution:
+    if args.scenario == "baseline":
+        csv_path = output_dir / "scenario1_schedule.csv"
+        metadata_path = output_dir / "scenario1_metadata.json"
+        gantt_path = output_dir / "scenario1_gantt.html"
+        export_schedule_metadata(baseline_result, metadata_path)
+
+        if not baseline_result.has_solution:
+            print(
+                f"ERROR: Solver returned status '{baseline_result.status.value}': "
+                f"{baseline_result.message}",
+                file=sys.stderr,
+            )
+            print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
+            return 2
+
+        export_schedule_csv(baseline_result, csv_path)
+        export_gantt_html(baseline_result, orders_dataset, engineers_dataset, gantt_path)
+
         print(
-            f"ERROR: Solver returned status '{result.status.value}': {result.message}",
+            f"Solved scenario='baseline' | status={baseline_result.status.value} | "
+            f"horizon={baseline_result.horizon_days}d | "
+            f"weighted_tardiness_days={baseline_result.objective_weighted_tardiness_days:g} | "
+            f"wall_time={baseline_result.wall_time_seconds:.3f}s"
+        )
+        print(f"  Schedule CSV : {csv_path}")
+        print(f"  Metadata JSON: {metadata_path}")
+        print(f"  Gantt HTML   : {gantt_path}")
+        for summary in baseline_result.order_summaries:
+            print(
+                f"  {summary.order_id} | due={summary.due_day} | "
+                f"completion={summary.completion_day:g} | "
+                f"tardiness={summary.tardiness_days:g}d | "
+                f"weighted={summary.weighted_tardiness_days:g}d"
+            )
+        return 0
+
+    if not baseline_result.has_solution:
+        metadata_path = output_dir / "scenario2_metadata.json"
+        export_schedule_metadata(baseline_result, metadata_path)
+        print(
+            f"ERROR: Baseline solve failed with status '{baseline_result.status.value}': "
+            f"{baseline_result.message}",
             file=sys.stderr,
         )
         print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
         return 2
 
-    export_schedule_csv(result, csv_path)
-    export_gantt_html(result, orders_dataset, engineers_dataset, gantt_path)
+    disruption_dataset = load_disruption(
+        Path(args.disruption),
+        existing_order_ids={order.order_id for order in orders_dataset.orders},
+        valid_engineer_ids={eng.engineer_id for eng in engineers_dataset.engineers},
+    )
+    plan = solve_disruption_schedule(
+        baseline_result,
+        orders_dataset,
+        engineers_dataset,
+        disruption_dataset,
+        config,
+    )
+
+    csv_path = output_dir / "scenario2_schedule.csv"
+    metadata_path = output_dir / "scenario2_metadata.json"
+    gantt_path = output_dir / "scenario2_gantt.html"
+    comparison_path = output_dir / "scenario_comparison.csv"
+    summary_path = output_dir / "management_summary.md"
+
+    export_schedule_metadata(plan.result, metadata_path)
+
+    if not plan.result.has_solution:
+        print(
+            f"ERROR: Disruption solver returned status '{plan.result.status.value}': "
+            f"{plan.result.message}",
+            file=sys.stderr,
+        )
+        print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
+        return 2
+
+    export_schedule_csv(plan.result, csv_path)
+    export_comparison_csv(plan.comparisons, comparison_path)
+    export_management_summary_md(
+        baseline_result,
+        plan,
+        engineers_dataset,
+        disruption_dataset,
+        summary_path,
+    )
+    export_gantt_html(
+        plan.result,
+        plan.merged_orders,
+        engineers_dataset,
+        gantt_path,
+        leave_windows=disruption_dataset.leave_windows,
+        replan_boundary_day=float(disruption_dataset.replan_start_day - 1),
+    )
 
     print(
-        f"Solved scenario='baseline' | status={result.status.value} | "
-        f"weighted_tardiness_days={result.objective_weighted_tardiness_days:g} | "
-        f"wall_time={result.wall_time_seconds:.3f}s"
+        f"Solved scenario='disruption' | status={plan.result.status.value} | "
+        f"horizon={plan.result.horizon_days}d | "
+        f"weighted_tardiness_days={plan.result.objective_weighted_tardiness_days:g} | "
+        f"frozen_tasks={len(plan.freeze_partition.all_frozen)} | "
+        f"wall_time={plan.result.wall_time_seconds:.3f}s"
     )
-    print(f"  Schedule CSV : {csv_path}")
-    print(f"  Metadata JSON: {metadata_path}")
-    print(f"  Gantt HTML   : {gantt_path}")
-    for summary in result.order_summaries:
+    print(f"  Schedule CSV   : {csv_path}")
+    print(f"  Metadata JSON  : {metadata_path}")
+    print(f"  Comparison CSV : {comparison_path}")
+    print(f"  Summary MD     : {summary_path}")
+    print(f"  Gantt HTML     : {gantt_path}")
+    for comp in plan.comparisons:
+        slip_txt = f"{comp.slippage_days:+g}d" if comp.slippage_days is not None else "NEW"
         print(
-            f"  {summary.order_id} | due={summary.due_day} | "
-            f"completion={summary.completion_day:g} | "
-            f"tardiness={summary.tardiness_days:g}d | "
-            f"weighted={summary.weighted_tardiness_days:g}d"
+            f"  {comp.order_id} | due={comp.due_day} | "
+            f"completion={comp.disruption_completion_day:g} | "
+            f"slippage={slip_txt} | status={comp.status}"
         )
     return 0
 
 
 def _handle_validate_output(args: argparse.Namespace) -> int:
-    if args.scenario != "baseline":
-        raise DataValidationError(
-            f"Scenario '{args.scenario}' is not implemented yet in Phase 2 "
-            "(available: baseline)."
-        )
-
     orders_dataset = load_orders(Path(args.orders))
     engineers_dataset = load_engineers(Path(args.engineers))
-    csv_path = Path(args.output_dir) / "scenario1_schedule.csv"
+    output_dir = Path(args.output_dir)
 
-    report = validate_schedule_csv(csv_path, orders_dataset, engineers_dataset)
+    if args.scenario == "baseline":
+        csv_path = output_dir / "scenario1_schedule.csv"
+        report = validate_schedule_csv(csv_path, orders_dataset, engineers_dataset)
+    else:
+        disruption_dataset = load_disruption(
+            Path(args.disruption),
+            existing_order_ids={order.order_id for order in orders_dataset.orders},
+            valid_engineer_ids={eng.engineer_id for eng in engineers_dataset.engineers},
+        )
+        baseline_result = solve_baseline_schedule(
+            orders_dataset,
+            engineers_dataset,
+            SolverConfig(
+                horizon_days=args.horizon_days,
+                time_limit_seconds=DEFAULT_TIME_LIMIT_SECONDS,
+                random_seed=args.seed,
+            ),
+        )
+        if not baseline_result.has_solution:
+            print(
+                f"ERROR: Could not rebuild baseline freeze set "
+                f"(status='{baseline_result.status.value}').",
+                file=sys.stderr,
+            )
+            return 2
+        partition = partition_baseline_tasks(baseline_result, disruption_dataset)
+        merged_orders = type(orders_dataset)(
+            scenario=disruption_dataset.scenario,
+            start_day=orders_dataset.start_day,
+            orders=orders_dataset.orders + disruption_dataset.added_orders,
+        )
+        csv_path = output_dir / "scenario2_schedule.csv"
+        report = validate_schedule_csv(
+            csv_path,
+            merged_orders,
+            engineers_dataset,
+            leave_windows=disruption_dataset.leave_windows,
+            frozen_tasks=partition.all_frozen,
+        )
+
     if not report.valid:
         print(f"ERROR: Schedule validation failed for {csv_path}:", file=sys.stderr)
         for error in report.errors:
@@ -206,6 +321,7 @@ def _handle_validate_output(args: argparse.Namespace) -> int:
     print(
         f"Output validation passed: {csv_path} | rows={report.row_count} | "
         f"recomputed_weighted_tardiness_days={report.recomputed_weighted_tardiness_days:g}"
+        + (f" | ticks_per_day={TICKS_PER_DAY}" if args.verbose else "")
     )
     return 0
 
@@ -290,9 +406,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     solve_parser.add_argument(
         "--scenario",
-        choices=("baseline",),
+        choices=("baseline", "disruption"),
         required=True,
-        help="Scenario to solve (Phase 2 supports: baseline).",
+        help="Scenario to solve: baseline or disruption.",
     )
     solve_parser.add_argument(
         "--orders",
@@ -305,6 +421,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Path to engineers JSON file (default: {DEFAULT_ENGINEERS_PATH}).",
     )
     solve_parser.add_argument(
+        "--disruption",
+        default=str(DEFAULT_DISRUPTION_PATH),
+        help=f"Path to Scenario 2 disruption JSON file (default: {DEFAULT_DISRUPTION_PATH}).",
+    )
+    solve_parser.add_argument(
         "--output-dir",
         default=str(DEFAULT_OUTPUT_DIR),
         help=f"Directory for generated outputs (default: {DEFAULT_OUTPUT_DIR}).",
@@ -312,8 +433,8 @@ def build_parser() -> argparse.ArgumentParser:
     solve_parser.add_argument(
         "--horizon-days",
         type=int,
-        default=DEFAULT_HORIZON_DAYS,
-        help=f"Planning horizon in working days (default: {DEFAULT_HORIZON_DAYS}).",
+        default=None,
+        help="Planning horizon in working days (default: auto-estimated from workload).",
     )
     solve_parser.add_argument(
         "--time-limit",
@@ -335,9 +456,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate_out_parser.add_argument(
         "--scenario",
-        choices=("baseline",),
+        choices=("baseline", "disruption"),
         required=True,
-        help="Scenario output to validate (Phase 2 supports: baseline).",
+        help="Scenario output to validate: baseline or disruption.",
     )
     validate_out_parser.add_argument(
         "--orders",
@@ -350,9 +471,26 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Path to engineers JSON file (default: {DEFAULT_ENGINEERS_PATH}).",
     )
     validate_out_parser.add_argument(
+        "--disruption",
+        default=str(DEFAULT_DISRUPTION_PATH),
+        help=f"Path to Scenario 2 disruption JSON file (default: {DEFAULT_DISRUPTION_PATH}).",
+    )
+    validate_out_parser.add_argument(
         "--output-dir",
         default=str(DEFAULT_OUTPUT_DIR),
         help=f"Directory containing generated outputs (default: {DEFAULT_OUTPUT_DIR}).",
+    )
+    validate_out_parser.add_argument(
+        "--horizon-days",
+        type=int,
+        default=None,
+        help="Planning horizon used when rebuilding baseline freeze set.",
+    )
+    validate_out_parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_RANDOM_SEED,
+        help=f"Solver random seed used when rebuilding baseline freeze set (default: {DEFAULT_RANDOM_SEED}).",
     )
     validate_out_parser.set_defaults(handler=_handle_validate_output)
 
