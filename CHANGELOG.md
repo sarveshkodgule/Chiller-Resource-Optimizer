@@ -2,6 +2,20 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.5.0-d3] - 2026-12-21 — Phase D3: Order & Task Change Events
+
+### Added
+- Extended `PlanningDataUpdater` (`D3_SUPPORTED_EVENT_TYPES` / `SUPPORTED_EVENT_TYPES`) to support:
+  - `ORDER_PRIORITY_CHANGED` (**D06**, **D07**)
+  - `MANAGEMENT_PRIORITY_OVERRIDE`
+  - `ORDER_DUE_DATE_CHANGED` (**D08**)
+  - `ORDER_SPECIFICATION_CHANGED` (**D09** — including optional `task_durations_days` / `task_durations` overrides)
+  - `TASK_DURATION_INCREASED` (**D11**)
+  - `TASK_DURATION_DECREASED` (**D12** — rejects resulting duration `<= 0` and records `REJECTED` audit entry)
+- Updated `validator.py` to validate optional duration overrides in `ORDER_SPECIFICATION_CHANGED`.
+- Updated `cli.py` `disrupt` command to accept `SUPPORTED_EVENT_TYPES`.
+- Added `backend/tests/integration/test_event_reoptimization_d3.py` (8 new integration tests; **84 total tests passing**).
+
 ## [0.5.0-d2] - 2026-12-21 — Phase D2: Core Event-Driven Disruption Workflow
 
 ### Added
