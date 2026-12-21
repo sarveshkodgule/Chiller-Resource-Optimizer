@@ -1,7 +1,16 @@
-# Frontend — Chiller Resource Optimizer
+# Frontend — Chiller Resource Optimizer (React + Vite)
 
-This folder is reserved for the web UI / interactive dashboard (e.g., Gantt schedule viewer, bottleneck/utilization charts, and Scenario 1 vs Scenario 2 comparison views).
+Interactive dashboard consuming the FastAPI backend (`../backend/src/chiller_optimizer/api.py`) and MongoDB persistence layer.
 
-## Scope
-- **Phase 0–3:** Backend optimization engine, domain rules, CP-SAT solver, and disruption replanning are built and tested independently under `../backend/`.
-- **UI integration:** Any frontend built here will consume validated JSON/CSV/HTML outputs or an API exposed by `backend/` — business rules and scheduling optimization stay strictly in the backend.
+## Features
+- **Overview & Baseline:** KPI cards, solver status, order completion table, and interactive engineer-by-day Gantt chart (half-open `[Start_Day, End_Day)` bars with hover details).
+- **Orders & Engineers:** Dynamic tables loaded from FastAPI + forms to add new orders and engineers (persisted in MongoDB).
+- **Disruption Simulator:** JSON event editor covering all 30 atomic event types, quick-load Scenario 2 preset, optional CP-SAT mitigation simulation toggle, leave-shaded Gantt chart, order comparison, utilization table, simulation-backed mitigation cards, and event audit log.
+- **Run History (MongoDB):** Lists persisted schedule runs and event audit logs.
+
+## Run Locally (PowerShell)
+```powershell
+npm install
+npm run dev
+```
+Open `http://localhost:5173`. Vite proxies `/api/*` requests to `http://localhost:8000` (configure `VITE_API_URL` via `.env.example` for production builds).
