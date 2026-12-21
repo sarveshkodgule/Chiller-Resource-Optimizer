@@ -12,8 +12,12 @@ from chiller_optimizer import __version__
 from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
 from chiller_optimizer.disruption_engine import (
     SUPPORTED_EVENT_TYPES,
+    DisruptionReportGenerator,
     EventManager,
+    ImpactAnalyzer,
+    MitigationRecommendationEngine,
     PlanningDataUpdater,
+    ScheduleComparator,
     ScheduleReoptimizer,
     load_event_batch,
 )
@@ -419,9 +423,24 @@ def _handle_disrupt(args: argparse.Namespace) -> int:
     csv_path = output_dir / f"{prefix}_schedule.csv"
     comparison_path = output_dir / f"{prefix}_comparison.csv"
     gantt_path = output_dir / f"{prefix}_gantt.html"
+    impact_path = output_dir / f"{prefix}_impact_report.md"
+    recs_path = output_dir / f"{prefix}_recommendations.md"
+
+    impact = ImpactAnalyzer().analyze(baseline_result, state, reopt.freeze_partition)
+    comparison_report = ScheduleComparator().compare(baseline_result, reopt)
+    recommendations = MitigationRecommendationEngine().evaluate(
+        baseline_result,
+        reopt,
+        comparison_report,
+        config,
+        run_simulations=not args.skip_mitigation_sims,
+    )
+    reporter = DisruptionReportGenerator()
 
     export_schedule_csv(reopt.result, csv_path)
     export_comparison_csv(reopt.comparisons, comparison_path)
+    reporter.export_impact_report_md(impact, comparison_report, reopt, impact_path)
+    reporter.export_recommendations_md(prefix, recommendations, recs_path)
     export_gantt_html(
         reopt.result,
         state.orders_dataset,
@@ -438,11 +457,13 @@ def _handle_disrupt(args: argparse.Namespace) -> int:
         f"frozen_tasks={len(reopt.freeze_partition.all_frozen)} | "
         f"wall_time={reopt.result.wall_time_seconds:.3f}s"
     )
-    print(f"  Schedule CSV   : {csv_path}")
-    print(f"  Metadata JSON  : {metadata_path}")
-    print(f"  Comparison CSV : {comparison_path}")
-    print(f"  Audit Log JSON : {audit_path}")
-    print(f"  Gantt HTML     : {gantt_path}")
+    print(f"  Schedule CSV       : {csv_path}")
+    print(f"  Metadata JSON      : {metadata_path}")
+    print(f"  Comparison CSV     : {comparison_path}")
+    print(f"  Impact Report MD   : {impact_path}")
+    print(f"  Recommendations MD : {recs_path}")
+    print(f"  Audit Log JSON     : {audit_path}")
+    print(f"  Gantt HTML         : {gantt_path}")
     return 0
 
 
@@ -681,6 +702,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_RANDOM_SEED,
         help=f"Solver random seed (default: {DEFAULT_RANDOM_SEED}).",
+    )
+    disrupt_parser.add_argument(
+        "--skip-mitigation-sims",
+        action="store_true",
+        help="Skip running separate CP-SAT simulations for mitigation recommendations.",
     )
     disrupt_parser.set_defaults(handler=_handle_disrupt)
 

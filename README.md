@@ -12,13 +12,14 @@ Each customer order moves sequentially through five phases:
 
 ## Current Status
 
-**Phase 3 — Audit Cleanup & Scenario 2 Disruption Replanning** (complete, awaiting manual confirmation).
+**Backend Complete (Phases 0–3 & D0–D8)** — ready for PR #8 merge and frontend development.
 
 - [x] Phase 0: Repository skeleton (`backend/` + `frontend/`), JSON source data (Scenario 1 + Scenario 2), typed models, strict input validation, CLI `--help` / `validate-data`, automated tests.
 - [x] Phase 1: Canonical `Skill` enum, exact `Decimal` duration rounding (`1.25x` rounded up to `0.5` day) + half-day ticks, capacity-aware eligibility resolver with reason codes, `diagnose-eligibility` CLI command, and unit tests.
 - [x] Phase 2: Google OR-Tools CP-SAT optimizer (`solve --scenario baseline`), independent CSV validator (`validate-output --scenario baseline`), Plotly Gantt HTML export, metadata JSON, and integration tests A1-11..A1-15 & A1-21.
-- [x] Phase 3: Audit cleanup fixes (dynamic multiplier label, `TICKS_PER_DAY` reuse, `coordinate_to_ticks`, auto-horizon estimator, dynamic-data tests) + Scenario 2 disruption replanning (`disruption.py`, Days 1–2 freeze, E1 leave Days 3–5, `ORD-105`, comparison CSV, management summary MD, leave/replan Gantt overlays, tests A1-16..A1-18).
-- [ ] Phase 4: Metrics, hardening, and final delivery.
+- [x] Phase 3: Audit cleanup fixes + Scenario 2 disruption replanning (`disruption.py`, Days 1–2 freeze, E1 leave Days 3–5, `ORD-105`, comparison CSV, management summary MD, leave/replan Gantt overlays, tests A1-16..A1-18).
+- [x] Phases D0–D8: Generalized event-driven disruption engine (`disruption_engine/`) supporting all **30 atomic event types**, fail-closed validation, immutable audit log, `ImpactAnalyzer`, `ScheduleComparator`, simulation-backed `MitigationRecommendationEngine`, and `DisruptionReportGenerator` (**108/108 automated tests passing**).
+- [ ] Frontend: Interactive web dashboard under `frontend/` (next phase).
 - [ ] Phase 4: Reporting, hardening, final documentation, and delivery.
 
 ## Project Structure
