@@ -2,6 +2,17 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.5.0-d5] - 2026-12-21 — Phase D5: Operational & Resource Disruptions
+
+### Added
+- Extended `scheduler.py` `solve_schedule(...)` with optional `skill_blackout_windows` using `AddNoOverlap` directly on constant-size optional interval variables (blocks only the affected skill without idling multi-skilled engineers on other skills).
+- Extended `PlanningDataUpdater` (`D5_SUPPORTED_EVENT_TYPES` / `SUPPORTED_EVENT_TYPES`) and `ScheduleReoptimizer` to support:
+  - `WORKING_DAY_CANCELLED` (**D17**) & `WORKING_DAY_ADDED`
+  - `WORKSTATION_UNAVAILABLE`, `EQUIPMENT_UNAVAILABLE` (**D18**), & `SOFTWARE_UNAVAILABLE` (**D19**)
+  - `SUPPLIER_INFORMATION_DELAYED` (**D20**)
+  - `SYSTEM_OUTAGE`
+- Added `backend/tests/integration/test_event_reoptimization_d5.py` (6 new integration tests; **97 total tests passing**).
+
 ## [0.5.0-d4] - 2026-12-21 — Phase D4: Cancellation, Blocking, Early Completion, Rework & Availability
 
 ### Added

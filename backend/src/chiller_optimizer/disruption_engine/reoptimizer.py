@@ -90,6 +90,7 @@ class ScheduleReoptimizer:
             task_earliest_start_ticks=state.task_earliest_start_ticks,
             cancelled_order_ids=state.cancelled_order_ids,
             rework_duration_ticks=state.rework_duration_ticks,
+            skill_blackout_windows=state.skill_blackout_windows,
         )
 
         comparisons = (

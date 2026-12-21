@@ -109,6 +109,7 @@ def solve_schedule(
     task_earliest_start_ticks: dict[tuple[str, str], int] | None = None,
     cancelled_order_ids: frozenset[str] = frozenset(),
     rework_duration_ticks: dict[tuple[str, str], int] | None = None,
+    skill_blackout_windows: tuple[tuple[str, int, int], ...] = (),
 ) -> ScheduleResult:
     """Build and solve a CP-SAT scheduling model with optional leave/freeze rules."""
     cfg = config or SolverConfig()
@@ -293,6 +294,15 @@ def solve_schedule(
 
                 engineer_intervals[decision.engineer_id].append(opt_interval)
                 option_bools.append(assign_bool)
+                for b_idx, (b_skill, b_start, b_end) in enumerate(skill_blackout_windows):
+                    if b_skill != skill or b_end <= b_start:
+                        continue
+                    b_interval = model.NewFixedSizeIntervalVar(
+                        b_start,
+                        b_end - b_start,
+                        f"skill_blk_{order.order_id}_{skill}_{decision.engineer_id}_{b_idx}",
+                    )
+                    model.AddNoOverlap([opt_interval, b_interval])
                 assignment_vars[(order.order_id, skill, decision.engineer_id)] = (
                     assign_bool,
                     dur_ticks,

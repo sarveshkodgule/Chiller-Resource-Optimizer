@@ -52,7 +52,19 @@ D4_SUPPORTED_EVENT_TYPES: frozenset[EventType] = D3_SUPPORTED_EVENT_TYPES | froz
     }
 )
 
-SUPPORTED_EVENT_TYPES: frozenset[EventType] = D4_SUPPORTED_EVENT_TYPES
+D5_SUPPORTED_EVENT_TYPES: frozenset[EventType] = D4_SUPPORTED_EVENT_TYPES | frozenset(
+    {
+        EventType.WORKING_DAY_CANCELLED,
+        EventType.WORKING_DAY_ADDED,
+        EventType.WORKSTATION_UNAVAILABLE,
+        EventType.EQUIPMENT_UNAVAILABLE,
+        EventType.SOFTWARE_UNAVAILABLE,
+        EventType.SUPPLIER_INFORMATION_DELAYED,
+        EventType.SYSTEM_OUTAGE,
+    }
+)
+
+SUPPORTED_EVENT_TYPES: frozenset[EventType] = D5_SUPPORTED_EVENT_TYPES
 
 
 @dataclass(frozen=True)
@@ -70,6 +82,7 @@ class PlanningState:
     task_earliest_start_ticks: dict[tuple[str, str], int] | None = None
     rework_duration_ticks: dict[tuple[str, str], int] | None = None
     early_completed_end_ticks: dict[tuple[str, str], int] | None = None
+    skill_blackout_windows: tuple[tuple[str, int, int], ...] = ()
 
 
 def _find_order_index(orders: list[Order], order_id: str, event_id: str) -> int:
@@ -110,6 +123,7 @@ class PlanningDataUpdater:
         task_release_ticks: dict[tuple[str, str], int] = {}
         rework_ticks: dict[tuple[str, str], int] = {}
         early_end_ticks: dict[tuple[str, str], int] = {}
+        skill_blackouts: list[tuple[str, int, int]] = []
         applied: list[DisruptionEvent] = []
 
         for event in batch.events:
@@ -335,6 +349,75 @@ class PlanningDataUpdater:
                     f"Added {float(payload['duration_days']):g}d rework to {order_id}/{task_name}."
                 )
 
+            elif etype is EventType.WORKING_DAY_CANCELLED:
+                day = int(payload["day"])
+                for eng in engineers_dataset.engineers:
+                    leave_windows.append(
+                        LeaveWindow(
+                            engineer_id=eng.engineer_id,
+                            start_day=day,
+                            end_day=day,
+                            reason=event.reason or "Working day cancelled",
+                        )
+                    )
+                applied_msg = f"Cancelled working Day {day} for all engineers."
+
+            elif etype is EventType.WORKING_DAY_ADDED:
+                day = int(payload["day"])
+                leave_windows = [
+                    lw
+                    for lw in leave_windows
+                    if not (
+                        lw.start_day == day
+                        and lw.end_day == day
+                        and "cancelled" in lw.reason.lower()
+                    )
+                ]
+                applied_msg = f"Restored working Day {day}."
+
+            elif etype in (
+                EventType.WORKSTATION_UNAVAILABLE,
+                EventType.EQUIPMENT_UNAVAILABLE,
+                EventType.SOFTWARE_UNAVAILABLE,
+            ):
+                skill_name = str(payload["skill"])
+                start_day = int(payload["start_day"])
+                end_day = int(payload["end_day"])
+                skill_blackouts.append(
+                    (skill_name, (start_day - 1) * TICKS_PER_DAY, end_day * TICKS_PER_DAY)
+                )
+                applied_msg = (
+                    f"Blocked skill '{skill_name}' Days {start_day}-{end_day} ({etype.value})."
+                )
+
+            elif etype is EventType.SUPPLIER_INFORMATION_DELAYED:
+                order_id = str(payload["order_id"])
+                task_name = str(payload["task_name"])
+                _find_order_index(orders, order_id, event.event_id)
+                avail_day = int(payload["available_day"])
+                key = (order_id, task_name)
+                release_tick = (avail_day - 1) * TICKS_PER_DAY
+                task_release_ticks[key] = max(task_release_ticks.get(key, 0), release_tick)
+                applied_msg = (
+                    f"Delayed {order_id}/{task_name} until supplier info on Day {avail_day}."
+                )
+
+            elif etype is EventType.SYSTEM_OUTAGE:
+                start_day = int(payload["start_day"])
+                end_day = int(payload["end_day"])
+                for eng in engineers_dataset.engineers:
+                    leave_windows.append(
+                        LeaveWindow(
+                            engineer_id=eng.engineer_id,
+                            start_day=start_day,
+                            end_day=end_day,
+                            reason=event.reason or "System outage",
+                        )
+                    )
+                applied_msg = (
+                    f"Recorded system outage Days {start_day}-{end_day} for all engineers."
+                )
+
             else:
                 raise EventValidationError(f"Unhandled event_type '{etype.value}'.")
 
@@ -365,4 +448,5 @@ class PlanningDataUpdater:
             task_earliest_start_ticks=task_release_ticks,
             rework_duration_ticks=rework_ticks,
             early_completed_end_ticks=early_end_ticks,
+            skill_blackout_windows=tuple(skill_blackouts),
         )
