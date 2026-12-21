@@ -152,6 +152,17 @@ class TestFastAPI(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 400)
 
+    def test_regression_repeated_reads_never_duplicate_orders_or_engineers(self) -> None:
+        for _ in range(3):
+            orders = self.client.get("/api/orders").json()["orders"]
+            engineers = self.client.get("/api/engineers").json()["engineers"]
+            self.assertEqual(len(orders), 4)
+            self.assertEqual(len(engineers), 5)
+
+        solve = self.client.post("/api/solve/baseline", json={})
+        self.assertEqual(solve.status_code, 200)
+        self.assertEqual(solve.json()["status"], "OPTIMAL")
+
 
 if __name__ == "__main__":
     unittest.main()
