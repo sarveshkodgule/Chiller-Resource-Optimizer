@@ -14,7 +14,7 @@ Each customer order moves sequentially through five phases:
 
 **Phase 0 — Repository and Requirements Baseline** (complete, awaiting manual confirmation).
 
-- [x] Phase 0: Repository skeleton, JSON source data, typed models, strict input validation, CLI `--help` / `validate-data`, automated tests.
+- [x] Phase 0: Repository skeleton (`backend/` + `frontend/`), JSON source data (Scenario 1 + Scenario 2), typed models, strict input validation, CLI `--help` / `validate-data`, automated tests.
 - [ ] Phase 1: Domain rules, duration rounding (`1.25x` rounded up to `0.5` day), and eligibility engine.
 - [ ] Phase 2: Scenario 1 CP-SAT optimizer, schedule export, Gantt chart.
 - [ ] Phase 3: Scenario 2 disruption replanning (freeze Days 1–2, E1 leave Days 3–5, add ORD-105).
@@ -24,54 +24,72 @@ Each customer order moves sequentially through five phases:
 
 ```text
 .
-├── data/
-│   ├── orders.json                # Scenario 1 baseline orders (ORD-101..ORD-104)
-│   ├── engineers.json             # Engineering team skills & capacity limits (E1..E5)
-│   └── scenario2_disruption.json  # Scenario 2 disruption (E1 leave Days 3–5, ORD-105)
-├── outputs/                       # Generated schedules/charts (ignored by Git)
-├── src/chiller_optimizer/
-│   ├── __init__.py
-│   ├── __main__.py                # Supports `python -m chiller_optimizer`
-│   ├── models.py                  # Typed domain dataclasses and canonical skill names
-│   ├── data_loader.py             # Strict JSON loading and schema validation
-│   └── cli.py                     # CLI entry point (`--help`, `validate-data`)
-├── tests/unit/
-│   └── test_data_loader.py        # Phase 0 automated tests
+├── backend/
+│   ├── data/
+│   │   ├── orders.json                # Scenario 1 baseline orders (ORD-101..ORD-104)
+│   │   ├── engineers.json             # Engineering team skills & capacity limits (E1..E5)
+│   │   └── scenario2_disruption.json  # Scenario 2 disruption (E1 leave Days 3–5, ORD-105)
+│   ├── outputs/                       # Generated schedules/charts (ignored by Git)
+│   ├── src/chiller_optimizer/
+│   │   ├── __init__.py
+│   │   ├── __main__.py                # Supports `python -m chiller_optimizer`
+│   │   ├── models.py                  # Typed domain dataclasses and canonical skill names
+│   │   ├── data_loader.py             # Strict JSON loading and schema validation
+│   │   └── cli.py                     # CLI entry point (`--help`, `validate-data`)
+│   ├── tests/unit/
+│   │   └── test_data_loader.py        # Phase 0 automated tests
+│   ├── pyproject.toml
+│   └── README.md
+├── frontend/
+│   └── README.md                      # Placeholder for future web UI / Gantt dashboard
 ├── CHANGELOG.md
-├── pyproject.toml
+├── README.md
 ├── .editorconfig
 └── .gitignore
 ```
 
 ## Quick Start (Phase 0)
 
-This repository uses a Python **3.12.0** virtual environment (`.venv`). From the repository root (PowerShell):
+This repository uses a Python **3.12.0** virtual environment (`.venv`) at the repo root. From the repository root (PowerShell):
 
 ```powershell
 # Activate the Python 3.12 virtual environment
 .\.venv\Scripts\Activate.ps1
 
-# Run CLI without editable install (using src/ on PYTHONPATH)
+# Run CLI commands inside backend/
+Push-Location backend
 $env:PYTHONPATH = "src"
 python -m chiller_optimizer --help
 python -m chiller_optimizer validate-data
 
 # Run Phase 0 unit tests
 python -m unittest discover -s tests -v
+Pop-Location
 ```
 
 When dev/optimizer extras are installed into `.venv`:
 
 ```powershell
+Push-Location backend
 python -m chiller_optimizer --help
 python -m chiller_optimizer validate-data
 pytest -q
 ruff check .
 ruff format --check .
+Pop-Location
 ```
 
 ## Input Data Notes
 
-- `data/orders.json`: Contains Scenario 1 orders (`ORD-101` to `ORD-104`), starting Day 1, with sequential task durations in working days (0.5-day increments allowed).
-- `data/engineers.json`: Contains engineers `E1` to `E5`, primary/secondary skills, secondary skill multiplier (`1.25`), and capacity restrictions (`E3` Rohan restricted to `<= 200 TR` for `Thermal Sizing`).
-- `data/scenario2_disruption.json`: Contains Scenario 2 disruption inputs starting Day 3 (`E1` emergency leave Days 3–5, freeze completed work through Day 2, and added order `ORD-105`).
+- `backend/data/orders.json`: Scenario 1 orders (`ORD-101` to `ORD-104`), starting Day 1, sequential task durations in working days (0.5-day increments).
+- `backend/data/engineers.json`: Engineers `E1` to `E5`, primary/secondary skills, secondary skill multiplier (`1.25`), and capacity restrictions (`E3` Rohan restricted to `<= 200 TR` for `Thermal Sizing`).
+- `backend/data/scenario2_disruption.json`: Scenario 2 disruption inputs starting Day 3 (`E1` emergency leave Days 3–5, freeze completed work through Day 2, and added order `ORD-105`).
+
+## Git & GitHub Workflow
+
+- Remote `origin`: `https://github.com/sarveshkodgule/Chiller-Resource-Optimizer.git`
+- Never commit or push directly to `main`.
+- Use branches named `ai/<type>/<task-id>-<short-description>`.
+- Use Conventional Commits with `Task: <id>` in the commit body.
+- Open PRs as drafts for human review; never self-merge or weaken tests.
+- Never commit secrets or local environment files.

@@ -23,6 +23,8 @@ htmlcov/
 # Generated outputs (keep directory via .gitkeep)
 outputs/*
 !outputs/.gitkeep
+backend/outputs/*
+!backend/outputs/.gitkeep
 
 # Logs & OS files
 *.log

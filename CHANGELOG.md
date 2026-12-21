@@ -14,9 +14,11 @@ All notable changes and phase completions for this project are recorded here.
 
 ### Updated (Phase 0 refinement)
 - Created `.venv` using local Python **3.12.0** (`C:\Users\Sarvesh Kodgule\AppData\Local\Programs\Python\Python312\python.exe`).
-- Added `data/scenario2_disruption.json` with Scenario 2 inputs (`E1` leave Days 3–5, freeze through Day 2, and added order `ORD-105`).
+- Added `backend/data/scenario2_disruption.json` with Scenario 2 inputs (`E1` leave Days 3–5, freeze through Day 2, and added order `ORD-105`).
 - Added `LeaveWindow`, `DisruptionDataset`, `load_disruption(...)`, and `--disruption` validation support in `validate-data`, plus 5 new unit tests (22 total).
-- Confirmed brief reference files (`ASSIGNMENT_1_CHILLER_OPTIMIZER.md`, `COMMON_AGENT_WORKFLOW.md`, `README_FOR_CODING_AGENT.md`, PDF guide) stay untracked in Git.
+- Separated repository into `backend/` (Python package, JSON data, tests, `pyproject.toml`, outputs) and `frontend/` (placeholder README for future UI).
+- Configured Git remote `origin` (`https://github.com/sarveshkodgule/Chiller-Resource-Optimizer.git`) and adopted branch/PR conventions from `Antigravity.md` (`ai/<type>/<task-id>-<short-description>`, never commit/push to `main`, draft PRs, Conventional Commits with `Task: <id>`).
+- Confirmed brief reference files (`ASSIGNMENT_1_CHILLER_OPTIMIZER.md`, `COMMON_AGENT_WORKFLOW.md`, `README_FOR_CODING_AGENT.md`, `Antigravity.md`, PDF guide) stay untracked in Git.
 
 ### Notes & Decisions
 - Environment uses Python **3.12.0** inside `.venv` (matching the spec's 3.11/3.12 recommendation for OR-Tools).
