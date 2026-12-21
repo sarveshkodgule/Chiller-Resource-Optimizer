@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Starts local MongoDB (when MONGODB_URI is not set), FastAPI backend, and React + Vite frontend.
+  Starts local MongoDB (when MONGODB_URI is not set), FastAPI backend, and React + Vite frontend
+  in the current terminal (no extra PowerShell windows). Press Ctrl+C to stop both servers.
 .USAGE
   .\start-dev.ps1
   # Optional Atlas override:
@@ -33,25 +34,39 @@ if (-not $env:MONGODB_URI) {
     Write-Host "Using custom MONGODB_URI from environment." -ForegroundColor Cyan
 }
 
-# 2. Launch FastAPI backend in a new PowerShell window.
-$BackendCmd = @"
-Set-Location '$BackendDir'
-`$env:PYTHONPATH = 'src'
-if ('$($env:MONGODB_URI)' -ne '') { `$env:MONGODB_URI = '$($env:MONGODB_URI)' }
-if ('$($env:MONGODB_DB)' -ne '') { `$env:MONGODB_DB = '$($env:MONGODB_DB)' }
-& '$VenvPython' -m uvicorn chiller_optimizer.api:app --reload --port 8000
-"@
-Start-Process powershell -ArgumentList "-NoExit", "-Command", $BackendCmd
+# 2. Configure backend PYTHONPATH and start both servers in this terminal.
+$env:PYTHONPATH = "src"
+$backendProc = Start-Process -FilePath $VenvPython `
+    -ArgumentList "-m", "uvicorn", "chiller_optimizer.api:app", "--reload", "--port", "8000" `
+    -WorkingDirectory $BackendDir `
+    -NoNewWindow -PassThru
 
-# 3. Launch React + Vite frontend in a new PowerShell window.
-$FrontendCmd = @"
-Set-Location '$FrontendDir'
-npm run dev
-"@
-Start-Process powershell -ArgumentList "-NoExit", "-Command", $FrontendCmd
+$frontendProc = Start-Process -FilePath "npm.cmd" `
+    -ArgumentList "run", "dev" `
+    -WorkingDirectory $FrontendDir `
+    -NoNewWindow -PassThru
 
 Write-Host ""
-Write-Host "Started Chiller Resource Optimizer dev stack:" -ForegroundColor Green
+Write-Host "===============================================" -ForegroundColor Green
+Write-Host "  Chiller Resource Optimizer is running" -ForegroundColor Green
+Write-Host "===============================================" -ForegroundColor Green
 Write-Host "  Frontend : http://localhost:5173"
+Write-Host "  Backend  : http://localhost:8000"
 Write-Host "  API Docs : http://localhost:8000/docs"
 Write-Host "  Health   : http://localhost:8000/api/health"
+Write-Host "===============================================" -ForegroundColor Green
+Write-Host "Press Ctrl+C to stop both servers." -ForegroundColor DarkGray
+Write-Host ""
+
+try {
+    Wait-Process -Id $backendProc.Id, $frontendProc.Id
+} finally {
+    Write-Host ""
+    Write-Host "Stopping dev servers..." -ForegroundColor Yellow
+    if ($backendProc -and -not $backendProc.HasExited) {
+        Stop-Process -Id $backendProc.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($frontendProc -and -not $frontendProc.HasExited) {
+        Stop-Process -Id $frontendProc.Id -Force -ErrorAction SilentlyContinue
+    }
+}

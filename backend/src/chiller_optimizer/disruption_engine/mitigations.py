@@ -29,6 +29,8 @@ class MitigationRecommendation:
     simulation_status: str  # "SIMULATED_OPTIMAL", "SIMULATED_FEASIBLE", "SIMULATED_NO_SOLUTION", "NOT_SIMULATED"
     simulated_weighted_tardiness_days: float | None
     delta_vs_disruption_days: float | None
+    approval_status: str = "PENDING_APPROVAL"  # Always separate from approved actions
+    category: str = "GENERAL"  # REASSIGNMENT, OVERTIME, SUBCONTRACTING, CROSS_TRAINING, DUE_DATE
 
 
 class MitigationRecommendationEngine:
@@ -126,6 +128,8 @@ class MitigationRecommendationEngine:
                     simulation_status=sim_status,
                     simulated_weighted_tardiness_days=sim_obj,
                     delta_vs_disruption_days=sim_delta,
+                    approval_status="PENDING_APPROVAL",
+                    category="OVERTIME",
                 )
             )
             rec_idx += 1
@@ -178,9 +182,119 @@ class MitigationRecommendationEngine:
                     simulation_status=sim_status,
                     simulated_weighted_tardiness_days=sim_obj,
                     delta_vs_disruption_days=sim_delta,
+                    approval_status="PENDING_APPROVAL",
+                    category="SUBCONTRACTING",
                 )
             )
             rec_idx += 1
+
+        # 2b. Engineer reassignment check on largest tardy order's multi-option task.
+        tardy_orders_for_reassign = [
+            s
+            for s in reopt.result.order_summaries
+            if s.tardiness_days > 0 and s.order_id not in state.cancelled_order_ids
+        ]
+        if tardy_orders_for_reassign:
+            worst_ord_sum = max(tardy_orders_for_reassign, key=lambda s: s.weighted_tardiness_days)
+            order_obj = next(
+                (o for o in state.orders_dataset.orders if o.order_id == worst_ord_sum.order_id),
+                None,
+            )
+            if order_obj is not None:
+                from chiller_optimizer.eligibility import get_eligible_engineers
+                from chiller_optimizer.models import CANONICAL_SKILLS
+
+                for skill in CANONICAL_SKILLS:
+                    eligible = get_eligible_engineers(order_obj, skill, state.engineers_dataset)
+                    if len(eligible) >= 2:
+                        alt_ids = ", ".join(d.engineer_id for d in eligible)
+                        recommendations.append(
+                            MitigationRecommendation(
+                                recommendation_id=f"MIT-{rec_idx:03d}",
+                                proposed_action=(
+                                    f"Review eligible reassignment options for "
+                                    f"{worst_ord_sum.order_id}/{skill}"
+                                ),
+                                affected_target=f"{worst_ord_sum.order_id}/{skill}",
+                                reason=f"Multiple eligible engineers exist ({alt_ids}).",
+                                expected_benefit="Already optimized within current CP-SAT solve (delta +0d unless constraints change).",
+                                potential_downside="Using a secondary skill incurs multiplier penalty.",
+                                additional_cost="0 (internal reallocation)",
+                                approval_required=True,
+                                simulation_status=f"SIMULATED_{reopt.result.status.value}",
+                                simulated_weighted_tardiness_days=base_obj,
+                                delta_vs_disruption_days=0.0,
+                                approval_status="PENDING_APPROVAL",
+                                category="REASSIGNMENT",
+                            )
+                        )
+                        rec_idx += 1
+                        break
+
+        # 2c. Cross-training simulation on a non-qualified engineer for the bottleneck skill.
+        if comparison.bottleneck_skills:
+            b_skill = comparison.bottleneck_skills[0]
+            candidate = next(
+                (
+                    eng
+                    for eng in state.engineers_dataset.engineers
+                    if b_skill not in eng.primary_skills and b_skill not in eng.secondary_skills
+                ),
+                None,
+            )
+            if candidate is not None:
+                sim_status = "NOT_SIMULATED"
+                sim_obj = None
+                sim_delta = None
+                benefit = "Not simulated."
+                if run_simulations:
+                    updated_engs = tuple(
+                        replace(eng, secondary_skills=eng.secondary_skills + (b_skill,))
+                        if eng.engineer_id == candidate.engineer_id
+                        else eng
+                        for eng in state.engineers_dataset.engineers
+                    )
+                    ct_state = replace(
+                        state,
+                        engineers_dataset=EngineersDataset(
+                            secondary_skill_multiplier=state.engineers_dataset.secondary_skill_multiplier,
+                            engineers=updated_engs,
+                        ),
+                    )
+                    sim_res = reoptimizer.reoptimize(baseline_result, ct_state, config)
+                    if sim_res.result.has_solution:
+                        sim_obj = float(sim_res.result.objective_weighted_tardiness_days or 0.0)
+                        sim_delta = sim_obj - base_obj
+                        sim_status = f"SIMULATED_{sim_res.result.status.value}"
+                        benefit = (
+                            f"Weighted tardiness {base_obj:g}d -> {sim_obj:g}d "
+                            f"(delta {sim_delta:+g}d)."
+                        )
+                    else:
+                        sim_status = "SIMULATED_NO_SOLUTION"
+                        benefit = f"Simulation returned {sim_res.result.status.value}."
+
+                recommendations.append(
+                    MitigationRecommendation(
+                        recommendation_id=f"MIT-{rec_idx:03d}",
+                        proposed_action=(
+                            f"Cross-train {candidate.engineer_id} ({candidate.name}) "
+                            f"in '{b_skill}' (secondary skill)"
+                        ),
+                        affected_target=f"{candidate.engineer_id} -> {b_skill}",
+                        reason=f"Removes single-point-of-failure dependency on '{b_skill}'.",
+                        expected_benefit=benefit,
+                        potential_downside="Training lead time and secondary-skill speed penalty.",
+                        additional_cost="UNKNOWN (no training cost configured)",
+                        approval_required=True,
+                        simulation_status=sim_status,
+                        simulated_weighted_tardiness_days=sim_obj,
+                        delta_vs_disruption_days=sim_delta,
+                        approval_status="PENDING_APPROVAL",
+                        category="CROSS_TRAINING",
+                    )
+                )
+                rec_idx += 1
 
         # 3. Simulate negotiating +2 working days on the highest-weighted tardy order.
         tardy_orders = [
@@ -242,6 +356,8 @@ class MitigationRecommendationEngine:
                     simulation_status=sim_status,
                     simulated_weighted_tardiness_days=sim_obj,
                     delta_vs_disruption_days=sim_delta,
+                    approval_status="PENDING_APPROVAL",
+                    category="DUE_DATE",
                 )
             )
 

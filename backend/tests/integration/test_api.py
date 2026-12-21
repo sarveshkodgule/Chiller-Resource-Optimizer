@@ -163,6 +163,47 @@ class TestFastAPI(unittest.TestCase):
         self.assertEqual(solve.status_code, 200)
         self.assertEqual(solve.json()["status"], "OPTIMAL")
 
+    def test_parse_text_endpoint_returns_validated_batch(self) -> None:
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
+            resp = self.client.post(
+                "/api/disrupt/parse-text",
+                json={
+                    "text": "Anil is on leave Days 3-5 and cancel ORD-104",
+                    "cutoff_day": 3,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertEqual(body["parser_mode"], "deterministic")
+            self.assertEqual(len(body["batch"]["events"]), 2)
+
+            bad = self.client.post(
+                "/api/disrupt/parse-text",
+                json={"text": "random unrelated sentence", "cutoff_day": 3},
+            )
+            self.assertEqual(bad.status_code, 400)
+
+    def test_assistant_ask_endpoint_deterministic(self) -> None:
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
+            resp = self.client.post(
+                "/api/assistant/ask",
+                json={
+                    "question": "Summarize engineer workload",
+                    "cutoff_day": 3,
+                    "run_simulations": False,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertEqual(body["tool_name"], "summarize_engineer_workload")
+            self.assertEqual(body["assistant_mode"], "deterministic")
+            self.assertTrue(body["grounded"])
+            self.assertEqual(len(body["tool_data"]["engineers"]), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

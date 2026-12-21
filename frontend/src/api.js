@@ -25,8 +25,12 @@ export const api = {
     request("/api/engineers", { method: "POST", body: JSON.stringify(payload) }),
   solveBaseline: (payload = {}) =>
     request("/api/solve/baseline", { method: "POST", body: JSON.stringify(payload) }),
+  parseDisruptionText: (payload) =>
+    request("/api/disrupt/parse-text", { method: "POST", body: JSON.stringify(payload) }),
   runDisruption: (payload) =>
     request("/api/disrupt", { method: "POST", body: JSON.stringify(payload) }),
+  askAssistant: (payload) =>
+    request("/api/assistant/ask", { method: "POST", body: JSON.stringify(payload) }),
   getRuns: () => request("/api/runs"),
   getAuditLogs: () => request("/api/audit-logs"),
 };
