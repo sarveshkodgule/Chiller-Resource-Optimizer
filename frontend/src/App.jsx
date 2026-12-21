@@ -16,6 +16,7 @@ export default function App() {
   const [eventTypes, setEventTypes] = useState([]);
   const [orders, setOrders] = useState([]);
   const [engineers, setEngineers] = useState([]);
+  const [secondaryMultiplier, setSecondaryMultiplier] = useState(null);
   const [baseline, setBaseline] = useState(null);
   const [disruptionResult, setDisruptionResult] = useState(null);
   const [eventJson, setEventJson] = useState("");
@@ -55,6 +56,7 @@ export default function App() {
     setEventTypes(et.event_types);
     setOrders(ord.orders);
     setEngineers(eng.engineers);
+    setSecondaryMultiplier(eng.secondary_skill_multiplier);
     setNewOrder((prev) => {
       if (Object.keys(prev.task_durations_days).length) return prev;
       const initial = {};
@@ -251,7 +253,7 @@ export default function App() {
               tasks={baseline?.tasks || []}
               engineers={baseline?.engineers || engineers}
               orders={baseline?.orders || orders}
-              secondaryMultiplier={baseline?.secondary_skill_multiplier || 1.25}
+              secondaryMultiplier={baseline?.secondary_skill_multiplier ?? secondaryMultiplier}
             />
           </section>
 
