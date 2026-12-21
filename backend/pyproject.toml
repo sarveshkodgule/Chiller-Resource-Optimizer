@@ -9,17 +9,12 @@ description = "Chiller design engineering resource allocation optimizer using Go
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    # Core optimization/reporting dependencies will be installed and pinned per phase.
-    # Phase 0 baseline uses Python standard library only so input validation and CLI
-    # work immediately across Python 3.11+ environments.
+    "ortools==9.15.6755",
+    "pandas==3.1.2",
+    "plotly==7.2.0",
 ]
 
 [project.optional-dependencies]
-optimizer = [
-    "ortools>=9.11",
-    "pandas>=2.2",
-    "plotly>=5.24",
-]
 dev = [
     "pytest>=8.3",
     "ruff>=0.8",
