@@ -11,13 +11,27 @@ from pathlib import Path
 from chiller_optimizer import __version__
 from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
 from chiller_optimizer.eligibility import get_eligibility_matrix
+from chiller_optimizer.export import (
+    export_schedule_csv,
+    export_schedule_metadata,
+    validate_schedule_csv,
+)
 from chiller_optimizer.models import CANONICAL_SKILLS, DataValidationError
+from chiller_optimizer.scheduler import (
+    DEFAULT_HORIZON_DAYS,
+    DEFAULT_RANDOM_SEED,
+    DEFAULT_TIME_LIMIT_SECONDS,
+    SolverConfig,
+    solve_baseline_schedule,
+)
+from chiller_optimizer.visualization import export_gantt_html
 
 logger = logging.getLogger("chiller_optimizer")
 
 DEFAULT_ORDERS_PATH = Path("data/orders.json")
 DEFAULT_ENGINEERS_PATH = Path("data/engineers.json")
 DEFAULT_DISRUPTION_PATH = Path("data/scenario2_disruption.json")
+DEFAULT_OUTPUT_DIR = Path("outputs")
 
 
 def _configure_logging(verbose: bool) -> None:
@@ -119,6 +133,83 @@ def _handle_diagnose_eligibility(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_solve(args: argparse.Namespace) -> int:
+    if args.scenario != "baseline":
+        raise DataValidationError(
+            f"Scenario '{args.scenario}' is not implemented yet in Phase 2 "
+            "(available: baseline)."
+        )
+
+    orders_dataset = load_orders(Path(args.orders))
+    engineers_dataset = load_engineers(Path(args.engineers))
+    config = SolverConfig(
+        horizon_days=args.horizon_days,
+        time_limit_seconds=args.time_limit,
+        random_seed=args.seed,
+    )
+
+    result = solve_baseline_schedule(orders_dataset, engineers_dataset, config)
+    output_dir = Path(args.output_dir)
+    csv_path = output_dir / "scenario1_schedule.csv"
+    metadata_path = output_dir / "scenario1_metadata.json"
+    gantt_path = output_dir / "scenario1_gantt.html"
+
+    export_schedule_metadata(result, metadata_path)
+
+    if not result.has_solution:
+        print(
+            f"ERROR: Solver returned status '{result.status.value}': {result.message}",
+            file=sys.stderr,
+        )
+        print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
+        return 2
+
+    export_schedule_csv(result, csv_path)
+    export_gantt_html(result, orders_dataset, engineers_dataset, gantt_path)
+
+    print(
+        f"Solved scenario='baseline' | status={result.status.value} | "
+        f"weighted_tardiness_days={result.objective_weighted_tardiness_days:g} | "
+        f"wall_time={result.wall_time_seconds:.3f}s"
+    )
+    print(f"  Schedule CSV : {csv_path}")
+    print(f"  Metadata JSON: {metadata_path}")
+    print(f"  Gantt HTML   : {gantt_path}")
+    for summary in result.order_summaries:
+        print(
+            f"  {summary.order_id} | due={summary.due_day} | "
+            f"completion={summary.completion_day:g} | "
+            f"tardiness={summary.tardiness_days:g}d | "
+            f"weighted={summary.weighted_tardiness_days:g}d"
+        )
+    return 0
+
+
+def _handle_validate_output(args: argparse.Namespace) -> int:
+    if args.scenario != "baseline":
+        raise DataValidationError(
+            f"Scenario '{args.scenario}' is not implemented yet in Phase 2 "
+            "(available: baseline)."
+        )
+
+    orders_dataset = load_orders(Path(args.orders))
+    engineers_dataset = load_engineers(Path(args.engineers))
+    csv_path = Path(args.output_dir) / "scenario1_schedule.csv"
+
+    report = validate_schedule_csv(csv_path, orders_dataset, engineers_dataset)
+    if not report.valid:
+        print(f"ERROR: Schedule validation failed for {csv_path}:", file=sys.stderr)
+        for error in report.errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
+
+    print(
+        f"Output validation passed: {csv_path} | rows={report.row_count} | "
+        f"recomputed_weighted_tardiness_days={report.recomputed_weighted_tardiness_days:g}"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -192,6 +283,78 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter to a single canonical skill name (e.g. 'Thermal Sizing').",
     )
     diagnose_parser.set_defaults(handler=_handle_diagnose_eligibility)
+
+    solve_parser = subparsers.add_parser(
+        "solve",
+        help="Solve a scheduling scenario with Google OR-Tools CP-SAT.",
+    )
+    solve_parser.add_argument(
+        "--scenario",
+        choices=("baseline",),
+        required=True,
+        help="Scenario to solve (Phase 2 supports: baseline).",
+    )
+    solve_parser.add_argument(
+        "--orders",
+        default=str(DEFAULT_ORDERS_PATH),
+        help=f"Path to orders JSON file (default: {DEFAULT_ORDERS_PATH}).",
+    )
+    solve_parser.add_argument(
+        "--engineers",
+        default=str(DEFAULT_ENGINEERS_PATH),
+        help=f"Path to engineers JSON file (default: {DEFAULT_ENGINEERS_PATH}).",
+    )
+    solve_parser.add_argument(
+        "--output-dir",
+        default=str(DEFAULT_OUTPUT_DIR),
+        help=f"Directory for generated outputs (default: {DEFAULT_OUTPUT_DIR}).",
+    )
+    solve_parser.add_argument(
+        "--horizon-days",
+        type=int,
+        default=DEFAULT_HORIZON_DAYS,
+        help=f"Planning horizon in working days (default: {DEFAULT_HORIZON_DAYS}).",
+    )
+    solve_parser.add_argument(
+        "--time-limit",
+        type=float,
+        default=DEFAULT_TIME_LIMIT_SECONDS,
+        help=f"Solver time limit in seconds (default: {DEFAULT_TIME_LIMIT_SECONDS}).",
+    )
+    solve_parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_RANDOM_SEED,
+        help=f"Solver random seed (default: {DEFAULT_RANDOM_SEED}).",
+    )
+    solve_parser.set_defaults(handler=_handle_solve)
+
+    validate_out_parser = subparsers.add_parser(
+        "validate-output",
+        help="Independently validate an exported schedule CSV.",
+    )
+    validate_out_parser.add_argument(
+        "--scenario",
+        choices=("baseline",),
+        required=True,
+        help="Scenario output to validate (Phase 2 supports: baseline).",
+    )
+    validate_out_parser.add_argument(
+        "--orders",
+        default=str(DEFAULT_ORDERS_PATH),
+        help=f"Path to orders JSON file (default: {DEFAULT_ORDERS_PATH}).",
+    )
+    validate_out_parser.add_argument(
+        "--engineers",
+        default=str(DEFAULT_ENGINEERS_PATH),
+        help=f"Path to engineers JSON file (default: {DEFAULT_ENGINEERS_PATH}).",
+    )
+    validate_out_parser.add_argument(
+        "--output-dir",
+        default=str(DEFAULT_OUTPUT_DIR),
+        help=f"Directory containing generated outputs (default: {DEFAULT_OUTPUT_DIR}).",
+    )
+    validate_out_parser.set_defaults(handler=_handle_validate_output)
 
     return parser
 

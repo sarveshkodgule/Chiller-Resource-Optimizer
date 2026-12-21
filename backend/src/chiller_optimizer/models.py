@@ -110,3 +110,78 @@ class EligibilityDecision:
     duration_ticks: int | None
     reason_code: EligibilityReasonCode
     reason: str
+
+
+class SolverStatus(StrEnum):
+    """Explicit solver status reported by CP-SAT."""
+
+    OPTIMAL = "OPTIMAL"
+    FEASIBLE = "FEASIBLE"
+    INFEASIBLE = "INFEASIBLE"
+    MODEL_INVALID = "MODEL_INVALID"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True)
+class ScheduledTask:
+    """A single scheduled task assignment using half-open intervals [start, end).
+
+    Day coordinate convention:
+    - Tick 0 = 0.0 elapsed working days (start of Day 1).
+    - Tick 2 = 1.0 elapsed working days (end of Day 1 / start of Day 2).
+    - Tick 2*d = d.0 elapsed working days (end of Day d).
+    """
+
+    order_id: str
+    task_name: str
+    assigned_engineer: str
+    start_tick: int
+    end_tick: int
+    duration_ticks: int
+    is_secondary_skill: bool
+
+    @property
+    def start_day(self) -> float:
+        return self.start_tick / 2.0
+
+    @property
+    def end_day(self) -> float:
+        return self.end_tick / 2.0
+
+    @property
+    def duration_days(self) -> float:
+        return self.duration_ticks / 2.0
+
+
+@dataclass(frozen=True)
+class OrderSummary:
+    """Completion and tardiness summary for one order."""
+
+    order_id: str
+    chiller_type: str
+    priority_weight: int
+    due_day: int
+    completion_day: float
+    tardiness_days: float
+    weighted_tardiness_days: float
+
+
+@dataclass(frozen=True)
+class ScheduleResult:
+    """Complete result of a CP-SAT scheduling solve."""
+
+    scenario: str
+    status: SolverStatus
+    horizon_days: int
+    time_limit_seconds: float
+    random_seed: int
+    wall_time_seconds: float
+    objective_weighted_tardiness_ticks: int | None
+    objective_weighted_tardiness_days: float | None
+    tasks: tuple[ScheduledTask, ...]
+    order_summaries: tuple[OrderSummary, ...]
+    message: str = ""
+
+    @property
+    def has_solution(self) -> bool:
+        return self.status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE)

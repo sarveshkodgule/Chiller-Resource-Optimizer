@@ -2,6 +2,22 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.3.0] - 2026-12-21 — Phase 2: Scenario 1 CP-SAT Optimizer
+
+### Added
+- Installed and pinned `ortools==9.15.6755`, `pandas==3.1.2`, and `plotly==7.2.0` in `backend/pyproject.toml` (Python 3.12.0 `.venv`).
+- Added `SolverStatus(StrEnum)`, `ScheduledTask`, `OrderSummary`, and `ScheduleResult` in `backend/src/chiller_optimizer/models.py`.
+- Added `backend/src/chiller_optimizer/scheduler.py` (Google OR-Tools CP-SAT model using half-open `[start_tick, end_tick)` intervals, `TICKS_PER_DAY = 2`, reusing `eligibility.get_eligible_engineers`).
+- Added `backend/src/chiller_optimizer/export.py` (exact CSV schema export, metadata JSON, and independent `validate_schedule_csv` checker).
+- Added `backend/src/chiller_optimizer/visualization.py` (interactive Plotly HTML Gantt chart).
+- Added `solve --scenario baseline` and `validate-output --scenario baseline` CLI commands.
+- Added `backend/tests/integration/test_scheduler.py` covering A1-11..A1-15, A1-21, due-date compliance, Gantt output, and CLI round-trip (45 total tests passing).
+
+### Verified Baseline Result
+- Solver status: **`OPTIMAL`** in `0.257s` (seed `42`, horizon `40` days).
+- Weighted tardiness: **`12.5` working days** (`ORD-101`: 0d, `ORD-102`: 0.5d/w=1d, `ORD-103`: 2d/w=8d, `ORD-104`: 3.5d/w=3.5d).
+- Day coordinate convention: Tick `0` = `0.0` elapsed working days (start of Day 1); Tick `2*d` = `d.0` (end of Day `d`).
+
 ## [0.2.0] - 2026-12-21 — Phase 1: Domain Rules and Duration/Eligibility Engine
 
 ### Added

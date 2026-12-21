@@ -12,11 +12,11 @@ Each customer order moves sequentially through five phases:
 
 ## Current Status
 
-**Phase 1 — Domain Rules and Duration/Eligibility Engine** (complete, awaiting manual confirmation).
+**Phase 2 — Scenario 1 CP-SAT Optimizer** (complete, awaiting manual confirmation).
 
 - [x] Phase 0: Repository skeleton (`backend/` + `frontend/`), JSON source data (Scenario 1 + Scenario 2), typed models, strict input validation, CLI `--help` / `validate-data`, automated tests.
 - [x] Phase 1: Canonical `Skill` enum, exact `Decimal` duration rounding (`1.25x` rounded up to `0.5` day) + half-day ticks, capacity-aware eligibility resolver with reason codes, `diagnose-eligibility` CLI command, and unit tests.
-- [ ] Phase 2: Scenario 1 CP-SAT optimizer, schedule export, Gantt chart.
+- [x] Phase 2: Google OR-Tools CP-SAT optimizer (`solve --scenario baseline`), independent CSV validator (`validate-output --scenario baseline`), Plotly Gantt HTML export, metadata JSON, and integration tests A1-11..A1-15 & A1-21.
 - [ ] Phase 3: Scenario 2 disruption replanning (freeze Days 1–2, E1 leave Days 3–5, add ORD-105).
 - [ ] Phase 4: Reporting, hardening, final documentation, and delivery.
 
@@ -33,15 +33,17 @@ Each customer order moves sequentially through five phases:
 │   ├── src/chiller_optimizer/
 │   │   ├── __init__.py
 │   │   ├── __main__.py                # Supports `python -m chiller_optimizer`
-│   │   ├── models.py                  # Typed dataclasses, Skill & ReasonCode enums
+│   │   ├── models.py                  # Typed dataclasses, Skill, ReasonCode & SolverStatus
 │   │   ├── data_loader.py             # Strict JSON loading and schema validation
 │   │   ├── duration.py                # Primary/secondary rounding & half-day ticks
 │   │   ├── eligibility.py             # Skill/capacity eligibility resolver
-│   │   └── cli.py                     # CLI (`validate-data`, `diagnose-eligibility`)
-│   ├── tests/unit/
-│   │   ├── test_data_loader.py        # Phase 0 automated tests
-│   │   ├── test_duration.py           # Phase 1 duration/tick tests
-│   │   └── test_eligibility.py        # Phase 1 eligibility tests
+│   │   ├── scheduler.py               # Google OR-Tools CP-SAT optimizer
+│   │   ├── export.py                  # CSV/JSON export & independent schedule validator
+│   │   ├── visualization.py           # Plotly HTML Gantt chart generator
+│   │   └── cli.py                     # CLI (`validate-data`, `diagnose-eligibility`, `solve`, `validate-output`)
+│   ├── tests/
+│   │   ├── unit/                      # Phase 0 & Phase 1 unit tests
+│   │   └── integration/               # Phase 2 CP-SAT solver & export tests
 │   ├── pyproject.toml
 │   └── README.md
 ├── frontend/

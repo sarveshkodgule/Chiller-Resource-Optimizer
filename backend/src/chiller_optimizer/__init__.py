@@ -11,7 +11,11 @@ from chiller_optimizer.models import (
     LeaveWindow,
     Order,
     OrdersDataset,
+    OrderSummary,
+    ScheduledTask,
+    ScheduleResult,
     Skill,
+    SolverStatus,
 )
 
 __all__ = [
@@ -25,7 +29,11 @@ __all__ = [
     "LeaveWindow",
     "Order",
     "OrdersDataset",
+    "OrderSummary",
+    "ScheduledTask",
+    "ScheduleResult",
     "Skill",
+    "SolverStatus",
 ]
 
 __version__ = "0.1.0"
