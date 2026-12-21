@@ -15,6 +15,9 @@ from pydantic import BaseModel, Field
 from chiller_optimizer import __version__
 from chiller_optimizer.assistant import AssistantToolchain, ManagementAssistant
 from chiller_optimizer.data_loader import load_engineers, load_orders
+from chiller_optimizer.env_loader import load_env_file
+
+load_env_file()
 from chiller_optimizer.db import MongoRepository
 from chiller_optimizer.disruption_engine import (
     SUPPORTED_EVENT_TYPES,
@@ -367,7 +370,7 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Natural-language parser error: {exc}",
+                detail="Natural-language parser error.",
             ) from exc
         return {
             "batch": parsed.batch_dict,

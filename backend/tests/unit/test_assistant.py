@@ -104,7 +104,7 @@ class TestManagementAssistant(unittest.TestCase):
             run_simulations=False,
         )
         assistant = ManagementAssistant()
-        with patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
+        with patch.dict("os.environ", {"GROQ_API_KEY": "", "GEMINI_API_KEY": ""}):
             r_delay = assistant.ask("Why is ORD-103 delayed?", self.orders_ds, chain)
             self.assertEqual(r_delay.tool_name, "explain_order_delay")
             self.assertEqual(r_delay.assistant_mode, "deterministic")
@@ -142,6 +142,7 @@ class TestManagementAssistant(unittest.TestCase):
                 "Summarize engineer workload",
                 self.orders_ds,
                 chain,
+                groq_api_key="",
                 api_key="fake-test-key",
             )
             self.assertEqual(res.assistant_mode, "gemini")
@@ -154,10 +155,34 @@ class TestManagementAssistant(unittest.TestCase):
                 "Summarize engineer workload",
                 self.orders_ds,
                 chain,
+                groq_api_key="",
                 api_key="fake-test-key",
             )
             self.assertEqual(res.assistant_mode, "deterministic")
             self.assertIn("Engineer workload", res.answer)
+
+    def test_management_assistant_groq_mode(self) -> None:
+        chain = AssistantToolchain(self.orders_ds, self.engineers_ds)
+        assistant = ManagementAssistant()
+
+        fake_resp = MagicMock()
+        fake_resp.json.return_value = {
+            "choices": [{"message": {"content": "Grounded Groq summary."}}]
+        }
+        fake_resp.raise_for_status.return_value = None
+
+        with patch("chiller_optimizer.assistant.management_assistant.httpx.Client") as mock_client:
+            mock_client.return_value.__enter__.return_value.post.return_value = fake_resp
+            res = assistant.ask(
+                "Summarize engineer workload",
+                self.orders_ds,
+                chain,
+                groq_api_key="gsk_fake_test_key",
+                api_key="",
+            )
+            self.assertEqual(res.assistant_mode, "groq")
+            self.assertEqual(res.answer, "Grounded Groq summary.")
+            self.assertTrue(res.grounded)
 
 
 if __name__ == "__main__":
