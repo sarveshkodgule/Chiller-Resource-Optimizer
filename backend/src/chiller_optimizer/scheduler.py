@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, Decimal
 
 from ortools.sat.python import cp_model
 
@@ -110,6 +111,10 @@ def solve_schedule(
     cancelled_order_ids: frozenset[str] = frozenset(),
     rework_duration_ticks: dict[tuple[str, str], int] | None = None,
     skill_blackout_windows: tuple[tuple[str, int, int], ...] = (),
+    skill_effective_start_ticks: dict[tuple[str, str], int] | None = None,
+    engineer_earliest_start_ticks: dict[str, int] | None = None,
+    engineer_latest_end_ticks: dict[str, int] | None = None,
+    overtime_extra_by_engineer: dict[str, float] | None = None,
 ) -> ScheduleResult:
     """Build and solve a CP-SAT scheduling model with optional leave/freeze rules."""
     cfg = config or SolverConfig()
@@ -134,6 +139,10 @@ def solve_schedule(
     }
     release_map = task_earliest_start_ticks or {}
     rework_map = rework_duration_ticks or {}
+    skill_eff_map = skill_effective_start_ticks or {}
+    eng_start_map = engineer_earliest_start_ticks or {}
+    eng_end_map = engineer_latest_end_ticks or {}
+    overtime_map = overtime_extra_by_engineer or {}
     model = cp_model.CpModel()
 
     task_start: dict[tuple[str, str], cp_model.IntVar] = {}
@@ -264,21 +273,37 @@ def solve_schedule(
             option_bools: list[cp_model.IntVar] = []
             for decision in eligible_decisions:
                 assert decision.duration_ticks is not None
-                dur_ticks = decision.duration_ticks + extra_rework_ticks
-                if lb_start + dur_ticks > horizon_ticks:
+                base_dur_ticks = decision.duration_ticks + extra_rework_ticks
+                extra_ot = overtime_map.get(decision.engineer_id, 0.0)
+                if extra_ot > 0:
+                    scaled = Decimal(base_dur_ticks) / (Decimal("1") + Decimal(str(extra_ot)))
+                    dur_ticks = max(1, int(scaled.to_integral_value(rounding=ROUND_CEILING)))
+                else:
+                    dur_ticks = base_dur_ticks
+
+                opt_lb = max(
+                    lb_start,
+                    skill_eff_map.get((decision.engineer_id, skill), 0),
+                    eng_start_map.get(decision.engineer_id, 0),
+                )
+                opt_ub = min(
+                    horizon_ticks,
+                    eng_end_map.get(decision.engineer_id, horizon_ticks),
+                )
+                if opt_lb + dur_ticks > opt_ub:
                     continue
 
                 assign_bool = model.NewBoolVar(
                     f"assign_{order.order_id}_{skill}_{decision.engineer_id}"
                 )
                 opt_start = model.NewIntVar(
-                    lb_start,
-                    horizon_ticks - dur_ticks,
+                    opt_lb,
+                    opt_ub - dur_ticks,
                     f"opt_s_{order.order_id}_{skill}_{decision.engineer_id}",
                 )
                 opt_end = model.NewIntVar(
-                    lb_start + dur_ticks,
-                    horizon_ticks,
+                    opt_lb + dur_ticks,
+                    opt_ub,
                     f"opt_e_{order.order_id}_{skill}_{decision.engineer_id}",
                 )
                 opt_interval = model.NewOptionalIntervalVar(

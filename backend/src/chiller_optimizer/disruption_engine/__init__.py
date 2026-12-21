@@ -1,5 +1,10 @@
 """Generalized event-driven disruption management engine."""
 
+from chiller_optimizer.disruption_engine.comparator import (
+    ComparisonReport,
+    EngineerUtilizationRow,
+    ScheduleComparator,
+)
 from chiller_optimizer.disruption_engine.events import (
     DisruptionEvent,
     DisruptionEventBatch,
@@ -7,6 +12,7 @@ from chiller_optimizer.disruption_engine.events import (
     EventType,
     EventValidationError,
 )
+from chiller_optimizer.disruption_engine.impact import ImpactAnalyzer, ImpactReport
 from chiller_optimizer.disruption_engine.manager import EventManager
 from chiller_optimizer.disruption_engine.reoptimizer import (
     ReoptimizationResult,
@@ -17,28 +23,37 @@ from chiller_optimizer.disruption_engine.updater import (
     D3_SUPPORTED_EVENT_TYPES,
     D4_SUPPORTED_EVENT_TYPES,
     D5_SUPPORTED_EVENT_TYPES,
+    D6_SUPPORTED_EVENT_TYPES,
     SUPPORTED_EVENT_TYPES,
+    OvertimeApproval,
     PlanningDataUpdater,
     PlanningState,
 )
 from chiller_optimizer.disruption_engine.validator import EventValidator, load_event_batch
 
 __all__ = [
+    "ComparisonReport",
     "D2_SUPPORTED_EVENT_TYPES",
     "D3_SUPPORTED_EVENT_TYPES",
     "D4_SUPPORTED_EVENT_TYPES",
     "D5_SUPPORTED_EVENT_TYPES",
+    "D6_SUPPORTED_EVENT_TYPES",
     "DisruptionEvent",
     "DisruptionEventBatch",
+    "EngineerUtilizationRow",
     "EventAuditEntry",
     "EventManager",
     "EventType",
     "EventValidationError",
     "EventValidator",
+    "ImpactAnalyzer",
+    "ImpactReport",
+    "OvertimeApproval",
     "PlanningDataUpdater",
     "PlanningState",
     "ReoptimizationResult",
     "SUPPORTED_EVENT_TYPES",
+    "ScheduleComparator",
     "ScheduleReoptimizer",
     "load_event_batch",
 ]

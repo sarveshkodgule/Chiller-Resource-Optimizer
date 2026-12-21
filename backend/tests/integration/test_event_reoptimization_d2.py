@@ -289,7 +289,7 @@ class TestEventReoptimizationPhaseD2(unittest.TestCase):
         )
         manager = EventManager()
         with self.assertRaisesRegex(EventValidationError, "not yet supported by PlanningDataUpdater"):
-            PlanningDataUpdater().apply_batch(
+            PlanningDataUpdater(supported_event_types=D2_SUPPORTED_EVENT_TYPES).apply_batch(
                 self.orders_ds, self.engineers_ds, batch, event_manager=manager
             )
         self.assertEqual(len(manager.history), 1)

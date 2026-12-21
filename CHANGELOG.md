@@ -2,6 +2,18 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [0.5.0-d6-d7] - 2026-12-21 — Phases D6 & D7: Management Mitigations, ImpactAnalyzer & ScheduleComparator
+
+### Added
+- Extended `scheduler.py` `solve_schedule(...)` with optional `skill_effective_start_ticks`, `engineer_earliest_start_ticks`, `engineer_latest_end_ticks`, and `overtime_extra_by_engineer` (exact `Decimal` ceiling scaling).
+- Extended `PlanningDataUpdater` (`D6_SUPPORTED_EVENT_TYPES == ALL_EVENT_TYPES` — **all 30 atomic event types now supported**) and `ScheduleReoptimizer`:
+  - `ENGINEER_SKILL_UPDATED` (**D04**) & `CROSS_TRAINING_COMPLETED` (**D24**) with effective-date gating
+  - `TEMPORARY_ENGINEER_ADDED` & `SUBCONTRACTOR_ADDED` (**D23**, optional `cost_per_day`) / `SUBCONTRACTOR_REMOVED`
+  - `OVERTIME_APPROVED` (**D21**) & `OVERTIME_REJECTED` (**D22**)
+- Added `backend/src/chiller_optimizer/disruption_engine/impact.py` (`ImpactAnalyzer`, `ImpactReport`).
+- Added `backend/src/chiller_optimizer/disruption_engine/comparator.py` (`ScheduleComparator`, `ComparisonReport`, `EngineerUtilizationRow`).
+- Added `test_event_reoptimization_d6.py` and `test_event_impact_d7.py` (8 new integration tests; **105 total tests passing**).
+
 ## [0.5.0-d5] - 2026-12-21 — Phase D5: Operational & Resource Disruptions
 
 ### Added
