@@ -166,7 +166,7 @@ class TestFastAPI(unittest.TestCase):
     def test_parse_text_endpoint_returns_validated_batch(self) -> None:
         from unittest.mock import patch
 
-        with patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
+        with patch.dict("os.environ", {"GROQ_API_KEY": "", "GEMINI_API_KEY": ""}):
             resp = self.client.post(
                 "/api/disrupt/parse-text",
                 json={
@@ -188,7 +188,7 @@ class TestFastAPI(unittest.TestCase):
     def test_assistant_ask_endpoint_deterministic(self) -> None:
         from unittest.mock import patch
 
-        with patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
+        with patch.dict("os.environ", {"GROQ_API_KEY": "", "GEMINI_API_KEY": ""}):
             resp = self.client.post(
                 "/api/assistant/ask",
                 json={

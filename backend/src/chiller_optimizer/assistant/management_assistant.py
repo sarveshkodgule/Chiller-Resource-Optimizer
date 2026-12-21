@@ -14,6 +14,7 @@ from chiller_optimizer.assistant.tools import AssistantToolchain
 from chiller_optimizer.models import OrdersDataset
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,7 @@ class AssistantResponse:
     tool_name: str
     answer: str
     tool_data: dict[str, Any]
-    assistant_mode: str  # "gemini" or "deterministic"
+    assistant_mode: str  # "groq", "gemini", or "deterministic"
     grounded: bool = True
 
 
@@ -104,6 +105,38 @@ def _format_deterministic_answer(tool_name: str, data: dict[str, Any]) -> str:
     return json.dumps(data)
 
 
+def _synthesize_with_groq(
+    question: str,
+    tool_name: str,
+    tool_data: dict[str, Any],
+    api_key: str,
+    model_name: str,
+) -> str:
+    prompt = (
+        "You are a concise industrial engineering planning assistant.\n"
+        "Answer ONLY using the verified backend tool JSON below.\n"
+        "NEVER invent schedule assignments, numbers, employee skills, or approvals.\n\n"
+        f"Question: {question}\n"
+        f"Tool called: {tool_name}\n"
+        f"Verified tool data: {json.dumps(tool_data)}"
+    )
+    body = {
+        "model": model_name,
+        "temperature": 0.0,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+    with httpx.Client(timeout=20.0) as client:
+        resp = client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers=headers,
+            json=body,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    return str(payload["choices"][0]["message"]["content"]).strip()
+
+
 def _synthesize_with_gemini(
     question: str,
     tool_name: str,
@@ -144,25 +177,44 @@ class ManagementAssistant:
         toolchain: AssistantToolchain,
         *,
         api_key: str | None = None,
+        groq_api_key: str | None = None,
         model_name: str | None = None,
     ) -> AssistantResponse:
         tool_name, kwargs = _route_intent(question, orders_dataset)
         tool_fn = getattr(toolchain, tool_name)
         tool_data = tool_fn(**kwargs)
 
-        effective_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "").strip()
-        effective_model = model_name or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+        effective_groq_key = (
+            groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "").strip()
+        )
+        effective_gemini_key = (
+            api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "").strip()
+        )
+        effective_groq_model = model_name or os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
+        effective_gemini_model = model_name or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
 
-        if effective_key:
+        answer: str | None = None
+        mode = "deterministic"
+
+        if effective_groq_key:
+            try:
+                answer = _synthesize_with_groq(
+                    question, tool_name, tool_data, effective_groq_key, effective_groq_model
+                )
+                mode = "groq"
+            except Exception:
+                answer = None
+
+        if answer is None and effective_gemini_key:
             try:
                 answer = _synthesize_with_gemini(
-                    question, tool_name, tool_data, effective_key, effective_model
+                    question, tool_name, tool_data, effective_gemini_key, effective_gemini_model
                 )
                 mode = "gemini"
             except Exception:
-                answer = _format_deterministic_answer(tool_name, tool_data)
-                mode = "deterministic"
-        else:
+                answer = None
+
+        if answer is None:
             answer = _format_deterministic_answer(tool_name, tool_data)
             mode = "deterministic"
 

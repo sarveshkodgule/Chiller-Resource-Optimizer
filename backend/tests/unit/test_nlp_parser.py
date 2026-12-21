@@ -33,6 +33,7 @@ class TestNLPDisruptionParser(unittest.TestCase):
             self.orders_ds,
             self.engineers_ds,
             cutoff_day=3,
+            groq_api_key="",
             api_key="",
         )
         self.assertEqual(res.parser_mode, "deterministic")
@@ -49,6 +50,7 @@ class TestNLPDisruptionParser(unittest.TestCase):
             "E1 and E5 on leave Days 4-5; holiday on Day 6; approve 0.5 day overtime for E2 Days 3-8",
             self.orders_ds,
             self.engineers_ds,
+            groq_api_key="",
             api_key="",
         )
         types = [e["event_type"] for e in res.batch_dict["events"]]
@@ -69,7 +71,7 @@ class TestNLPDisruptionParser(unittest.TestCase):
             "Increase ORD-102 CAD by 1 day; "
             "Add new critical 80 TR rush order ORD-105 due Day 11"
         )
-        res = parse_disruption_text(text, self.orders_ds, self.engineers_ds, api_key="")
+        res = parse_disruption_text(text, self.orders_ds, self.engineers_ds, groq_api_key="", api_key="")
         types = [e["event_type"] for e in res.batch_dict["events"]]
         self.assertEqual(
             types,
@@ -114,6 +116,7 @@ class TestNLPDisruptionParser(unittest.TestCase):
                 "Anil on leave Days 3-5",
                 self.orders_ds,
                 self.engineers_ds,
+                groq_api_key="",
                 api_key="fake-test-key",
             )
         self.assertEqual(res.parser_mode, "gemini")
@@ -141,8 +144,71 @@ class TestNLPDisruptionParser(unittest.TestCase):
                     "Finish everything now",
                     self.orders_ds,
                     self.engineers_ds,
+                    groq_api_key="",
                     api_key="fake-test-key",
                 )
+
+    def test_gemini_http_error_falls_back_safely_without_leaking_key(self) -> None:
+        secret = "AIzaFakeSecretKeyForTesting"
+        with patch(
+            "chiller_optimizer.disruption_engine.nlp_parser._parse_with_gemini",
+            side_effect=RuntimeError(f"400 Bad Request for url ...?key={secret}"),
+        ):
+            res = parse_disruption_text(
+                "Anil is on leave Days 3-5 and cancel ORD-104",
+                self.orders_ds,
+                self.engineers_ds,
+                groq_api_key="",
+                api_key=secret,
+            )
+        self.assertEqual(res.parser_mode, "deterministic")
+        self.assertEqual(len(res.batch_dict["events"]), 2)
+        self.assertFalse(any(secret in w for w in res.warnings))
+
+    def test_mocked_groq_valid_output_and_error_fallback(self) -> None:
+        fake_payload = {
+            "scenario_id": "groq_test",
+            "cutoff_day": 3,
+            "description": "Anil leave",
+            "events": [
+                {
+                    "event_type": "ENGINEER_LEAVE",
+                    "engineer_id": "E1",
+                    "start_day": 3,
+                    "end_day": 5,
+                    "reason": "Emergency leave",
+                }
+            ],
+        }
+        with patch(
+            "chiller_optimizer.disruption_engine.nlp_parser._parse_with_groq",
+            return_value=fake_payload,
+        ):
+            res = parse_disruption_text(
+                "Anil on leave Days 3-5",
+                self.orders_ds,
+                self.engineers_ds,
+                groq_api_key="gsk_fake_test_key",
+                api_key="",
+            )
+        self.assertEqual(res.parser_mode, "groq")
+        self.assertEqual(res.batch_dict["events"][0]["engineer_id"], "E1")
+
+        secret = "gsk_fake_secret_value"
+        with patch(
+            "chiller_optimizer.disruption_engine.nlp_parser._parse_with_groq",
+            side_effect=RuntimeError(f"401 Unauthorized {secret}"),
+        ):
+            res_fb = parse_disruption_text(
+                "Anil is on leave Days 3-5",
+                self.orders_ds,
+                self.engineers_ds,
+                groq_api_key=secret,
+                api_key="",
+            )
+        self.assertEqual(res_fb.parser_mode, "deterministic")
+        self.assertEqual(len(res_fb.batch_dict["events"]), 1)
+        self.assertFalse(any(secret in w for w in res_fb.warnings))
 
 
 if __name__ == "__main__":

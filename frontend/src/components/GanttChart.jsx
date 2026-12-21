@@ -11,6 +11,10 @@ const ORDER_COLORS = [
   "#4f46e5",
 ];
 
+function formatDay(value) {
+  return Number.isInteger(value) ? `${value}` : `${value}`;
+}
+
 export default function GanttChart({
   tasks = [],
   engineers = [],
@@ -45,7 +49,18 @@ export default function GanttChart({
     dueMap[o.order_id] = o.due_day;
   });
 
-  const days = Array.from({ length: totalDays + 1 }, (_, i) => i);
+  const engineerNameMap = {};
+  engineers.forEach((eng) => {
+    engineerNameMap[eng.engineer_id] = eng.name;
+  });
+
+  const days = Array.from({ length: totalDays }, (_, i) => i);
+  const sortedTasks = [...tasks].sort(
+    (a, b) =>
+      a.start_day - b.start_day ||
+      a.assigned_engineer.localeCompare(b.assigned_engineer) ||
+      a.order_id.localeCompare(b.order_id)
+  );
 
   return (
     <div className="gantt-wrapper">
@@ -54,7 +69,7 @@ export default function GanttChart({
           <span key={orderId} className="legend-item">
             <span className="legend-swatch" style={{ backgroundColor: color }} />
             {orderId}
-            {dueMap[orderId] ? ` (due ${dueMap[orderId]})` : ""}
+            {dueMap[orderId] ? ` (due D${dueMap[orderId]})` : ""}
           </span>
         ))}
         {leaveWindows.length > 0 && (
@@ -66,17 +81,17 @@ export default function GanttChart({
       </div>
 
       <div className="gantt-scroll">
-        <div className="gantt-grid" style={{ minWidth: `${Math.max(totalDays * 34, 680)}px` }}>
+        <div className="gantt-grid" style={{ minWidth: `${Math.max(totalDays * 54, 780)}px` }}>
           <div className="gantt-header">
             <div className="gantt-label-col">Engineer</div>
             <div className="gantt-timeline-col">
-              {days.slice(0, totalDays).map((day) => (
+              {days.map((day) => (
                 <div
                   key={day}
                   className="gantt-tick"
                   style={{ left: `${(day / totalDays) * 100}%`, width: `${(1 / totalDays) * 100}%` }}
                 >
-                  {day}
+                  D{day + 1}
                 </div>
               ))}
             </div>
@@ -91,7 +106,7 @@ export default function GanttChart({
                   <strong>{eng.engineer_id}</strong> — {eng.name}
                 </div>
                 <div className="gantt-timeline-col">
-                  {days.slice(0, totalDays).map((day) => (
+                  {days.map((day) => (
                     <div
                       key={day}
                       className="gantt-gridline"
@@ -107,9 +122,9 @@ export default function GanttChart({
                         key={`lv-${i}`}
                         className="gantt-leave"
                         style={{ left: `${left}%`, width: `${width}%` }}
-                        title={`Leave: Days ${lw.start_day}–${lw.end_day} (${lw.reason || "Unavailable"})`}
+                        title={`Leave: D${lw.start_day}–D${lw.end_day} (${lw.reason || "Unavailable"})`}
                       >
-                        {lw.reason || "Leave"}
+                        {lw.reason || "Leave"} (D{lw.start_day}–D{lw.end_day})
                       </div>
                     );
                   })}
@@ -122,19 +137,20 @@ export default function GanttChart({
                         ? `Secondary (${secondaryMultiplier}x)`
                         : "Secondary"
                       : "Primary (1.0x)";
+                    const rangeLabel = `${formatDay(task.start_day)}–${formatDay(task.end_day)}`;
                     return (
                       <div
                         key={`${task.order_id}-${task.task_name}`}
                         className="gantt-bar"
                         style={{
                           left: `${left}%`,
-                          width: `${Math.max(width, 0.8)}%`,
+                          width: `${Math.max(width, 1.0)}%`,
                           backgroundColor: colorMap[task.order_id] || "#475569",
                         }}
-                        title={`${task.order_id} — ${task.task_name}\n${eng.engineer_id} ${eng.name}\nDay ${task.start_day} to ${task.end_day} (${task.duration_days}d)\n${skillTier}`}
+                        title={`${task.order_id} — ${task.task_name}\n${eng.engineer_id} ${eng.name}\nDays ${rangeLabel} (${task.duration_days}d)\n${skillTier}`}
                       >
                         <span>
-                          {task.order_id}: {task.task_name.split(" ")[0]}
+                          {task.order_id} · {task.task_name.split(" ")[0]} ({rangeLabel})
                         </span>
                       </div>
                     );
@@ -153,9 +169,47 @@ export default function GanttChart({
           })}
         </div>
       </div>
+
       <p className="gantt-caption">
-        Half-open working-day intervals <code>[Start_Day, End_Day)</code> — hover any bar for details.
+        Half-open working-day intervals <code>[Start, End)</code> — D1 covers <code>[0, 1)</code>, D2 covers <code>[1, 2)</code>.
       </p>
+
+      <div className="table-scroll" style={{ marginTop: "14px" }}>
+        <table>
+          <thead>
+            <tr>
+              <th>Start Day</th>
+              <th>End Day</th>
+              <th>Duration</th>
+              <th>Engineer</th>
+              <th>Order</th>
+              <th>Task</th>
+              <th>Skill</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sortedTasks.map((t) => (
+              <tr key={`${t.order_id}-${t.task_name}-${t.assigned_engineer}`}>
+                <td>{formatDay(t.start_day)}</td>
+                <td>{formatDay(t.end_day)}</td>
+                <td>{t.duration_days}d</td>
+                <td>
+                  {t.assigned_engineer} {engineerNameMap[t.assigned_engineer] ? `— ${engineerNameMap[t.assigned_engineer]}` : ""}
+                </td>
+                <td>{t.order_id}</td>
+                <td>{t.task_name}</td>
+                <td>
+                  {t.is_secondary_skill
+                    ? secondaryMultiplier != null
+                      ? `Secondary (${secondaryMultiplier}x)`
+                      : "Secondary"
+                    : "Primary"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

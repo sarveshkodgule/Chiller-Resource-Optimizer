@@ -26,6 +26,8 @@ export default function App() {
   const [assistantReply, setAssistantReply] = useState(null);
   const [runs, setRuns] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [showAddOrder, setShowAddOrder] = useState(false);
+  const [showAddEngineer, setShowAddEngineer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -202,6 +204,7 @@ export default function App() {
       });
       await refreshCore();
       setNewOrder((prev) => ({ ...prev, order_id: "", chiller_type: "" }));
+      setShowAddOrder(false);
     } catch (err) {
       setError(err.message);
     }
@@ -225,6 +228,7 @@ export default function App() {
       });
       await refreshCore();
       setNewEngineer({ engineer_id: "", name: "", primary_skills: "", secondary_skills: "" });
+      setShowAddEngineer(false);
     } catch (err) {
       setError(err.message);
     }
@@ -550,7 +554,92 @@ export default function App() {
       {tab === "data" && (
         <>
           <section className="card">
-            <h2>Orders ({orders.length})</h2>
+            <div className="card-header">
+              <h2>Orders ({orders.length})</h2>
+              <button
+                className="btn btn-secondary"
+                type="button"
+                onClick={() => setShowAddOrder((prev) => !prev)}
+              >
+                {showAddOrder ? "Cancel" : "+ Add Order"}
+              </button>
+            </div>
+            {showAddOrder && (
+              <form onSubmit={handleAddOrder} style={{ marginBottom: "16px" }}>
+                <div className="form-grid">
+                  <label>
+                    Order ID
+                    <input
+                      required
+                      value={newOrder.order_id}
+                      onChange={(e) => setNewOrder({ ...newOrder, order_id: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Chiller Type
+                    <input
+                      required
+                      value={newOrder.chiller_type}
+                      onChange={(e) => setNewOrder({ ...newOrder, chiller_type: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Capacity (TR)
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={newOrder.capacity_tr}
+                      onChange={(e) => setNewOrder({ ...newOrder, capacity_tr: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Weight
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={newOrder.priority_weight}
+                      onChange={(e) => setNewOrder({ ...newOrder, priority_weight: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Due Day
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={newOrder.due_day}
+                      onChange={(e) => setNewOrder({ ...newOrder, due_day: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <div className="form-grid">
+                  {skills.map((skill) => (
+                    <label key={skill}>
+                      {skill} (days)
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0.5"
+                        required
+                        value={newOrder.task_durations_days[skill] ?? 1}
+                        onChange={(e) =>
+                          setNewOrder({
+                            ...newOrder,
+                            task_durations_days: {
+                              ...newOrder.task_durations_days,
+                              [skill]: Number(e.target.value),
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+                <button className="btn" type="submit">Save Order</button>
+              </form>
+            )}
             <div className="table-scroll">
               <table>
                 <thead>
@@ -584,7 +673,55 @@ export default function App() {
           </section>
 
           <section className="card">
-            <h2>Engineers ({engineers.length})</h2>
+            <div className="card-header">
+              <h2>Engineers ({engineers.length})</h2>
+              <button
+                className="btn btn-secondary"
+                type="button"
+                onClick={() => setShowAddEngineer((prev) => !prev)}
+              >
+                {showAddEngineer ? "Cancel" : "+ Add Engineer"}
+              </button>
+            </div>
+            {showAddEngineer && (
+              <form onSubmit={handleAddEngineer} style={{ marginBottom: "16px" }}>
+                <div className="form-grid">
+                  <label>
+                    Engineer ID
+                    <input
+                      required
+                      value={newEngineer.engineer_id}
+                      onChange={(e) => setNewEngineer({ ...newEngineer, engineer_id: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Name
+                    <input
+                      required
+                      value={newEngineer.name}
+                      onChange={(e) => setNewEngineer({ ...newEngineer, name: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Primary Skills
+                    <input
+                      placeholder="Comma-separated"
+                      value={newEngineer.primary_skills}
+                      onChange={(e) => setNewEngineer({ ...newEngineer, primary_skills: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Secondary Skills
+                    <input
+                      placeholder="Comma-separated"
+                      value={newEngineer.secondary_skills}
+                      onChange={(e) => setNewEngineer({ ...newEngineer, secondary_skills: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <button className="btn" type="submit">Save Engineer</button>
+              </form>
+            )}
             <div className="table-scroll">
               <table>
                 <thead>
@@ -609,122 +746,6 @@ export default function App() {
                 </tbody>
               </table>
             </div>
-          </section>
-
-          <section className="card">
-            <h2>Add Order / Engineer</h2>
-            <form onSubmit={handleAddOrder} style={{ marginBottom: "18px" }}>
-              <div className="form-grid">
-                <label>
-                  Order ID
-                  <input
-                    required
-                    value={newOrder.order_id}
-                    onChange={(e) => setNewOrder({ ...newOrder, order_id: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Chiller Type
-                  <input
-                    required
-                    value={newOrder.chiller_type}
-                    onChange={(e) => setNewOrder({ ...newOrder, chiller_type: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Capacity (TR)
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={newOrder.capacity_tr}
-                    onChange={(e) => setNewOrder({ ...newOrder, capacity_tr: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Weight
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={newOrder.priority_weight}
-                    onChange={(e) => setNewOrder({ ...newOrder, priority_weight: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Due Day
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={newOrder.due_day}
-                    onChange={(e) => setNewOrder({ ...newOrder, due_day: e.target.value })}
-                  />
-                </label>
-              </div>
-              <div className="form-grid">
-                {skills.map((skill) => (
-                  <label key={skill}>
-                    {skill} (days)
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0.5"
-                      required
-                      value={newOrder.task_durations_days[skill] ?? 1}
-                      onChange={(e) =>
-                        setNewOrder({
-                          ...newOrder,
-                          task_durations_days: {
-                            ...newOrder.task_durations_days,
-                            [skill]: Number(e.target.value),
-                          },
-                        })
-                      }
-                    />
-                  </label>
-                ))}
-              </div>
-              <button className="btn btn-secondary" type="submit">Add Order</button>
-            </form>
-
-            <form onSubmit={handleAddEngineer}>
-              <div className="form-grid">
-                <label>
-                  Engineer ID
-                  <input
-                    required
-                    value={newEngineer.engineer_id}
-                    onChange={(e) => setNewEngineer({ ...newEngineer, engineer_id: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Name
-                  <input
-                    required
-                    value={newEngineer.name}
-                    onChange={(e) => setNewEngineer({ ...newEngineer, name: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Primary Skills
-                  <input
-                    placeholder="Comma-separated"
-                    value={newEngineer.primary_skills}
-                    onChange={(e) => setNewEngineer({ ...newEngineer, primary_skills: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Secondary Skills
-                  <input
-                    placeholder="Comma-separated"
-                    value={newEngineer.secondary_skills}
-                    onChange={(e) => setNewEngineer({ ...newEngineer, secondary_skills: e.target.value })}
-                  />
-                </label>
-              </div>
-              <button className="btn btn-secondary" type="submit">Add Engineer</button>
-            </form>
           </section>
 
           <section className="card">

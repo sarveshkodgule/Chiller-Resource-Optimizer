@@ -39,3 +39,11 @@ Thumbs.db
 frontend/node_modules/
 frontend/dist/
 frontend/.env
+
+
+.env
+backend/.env
+.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example

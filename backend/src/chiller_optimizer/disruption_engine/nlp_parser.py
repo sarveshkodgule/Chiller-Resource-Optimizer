@@ -27,6 +27,7 @@ from chiller_optimizer.disruption_engine.validator import EventValidator
 from chiller_optimizer.models import CANONICAL_SKILLS, EngineersDataset, OrdersDataset
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,7 @@ class ParsedEventResult:
     """Validated result returned by the natural-language parser."""
 
     batch_dict: dict[str, Any]
-    parser_mode: str  # "gemini" or "deterministic"
+    parser_mode: str  # "groq", "gemini", or "deterministic"
     warnings: tuple[str, ...] = ()
 
 
@@ -256,6 +257,64 @@ def _parse_clause_deterministic(
     return None
 
 
+def _parse_with_groq(
+    text: str,
+    cutoff_day: int,
+    scenario_id: str,
+    orders_dataset: OrdersDataset,
+    engineers_dataset: EngineersDataset,
+    api_key: str,
+    model_name: str,
+) -> dict[str, Any]:
+    engineers_summary = [
+        {"engineer_id": e.engineer_id, "name": e.name}
+        for e in engineers_dataset.engineers
+    ]
+    orders_summary = [
+        {"order_id": o.order_id, "capacity_tr": o.capacity_tr, "due_day": o.due_day}
+        for o in orders_dataset.orders
+    ]
+    event_types_list = sorted(e.value for e in ALL_EVENT_TYPES)
+
+    system_prompt = (
+        "You convert plain-English chiller engineering disruption requests into strict JSON.\n"
+        "Return ONLY a JSON object with keys: scenario_id, cutoff_day, description, events.\n"
+        f"Allowed event_type values: {event_types_list}\n"
+        f"Allowed canonical skill names: {list(CANONICAL_SKILLS)}\n"
+        f"Known engineers: {json.dumps(engineers_summary)}\n"
+        f"Known orders: {json.dumps(orders_summary)}\n"
+        f"Default scenario_id: {scenario_id}\n"
+        f"Default cutoff_day: {cutoff_day}\n"
+        "All task durations must be positive multiples of 0.5 days. "
+        "Do NOT invent unknown event types or engineer IDs."
+    )
+
+    body = {
+        "model": model_name,
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": text},
+        ],
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+    with httpx.Client(timeout=20.0) as client:
+        response = client.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers=headers,
+            json=body,
+        )
+        response.raise_for_status()
+        data = response.json()
+
+    raw_json_text = data["choices"][0]["message"]["content"]
+    parsed = json.loads(raw_json_text)
+    if not isinstance(parsed, dict):
+        raise EventValidationError("LLM returned non-object JSON payload.")
+    return parsed
+
+
 def _parse_with_gemini(
     text: str,
     cutoff_day: int,
@@ -322,37 +381,75 @@ def parse_disruption_text(
     cutoff_day: int = 3,
     scenario_id: str = "nl_disruption",
     api_key: str | None = None,
+    groq_api_key: str | None = None,
     model_name: str | None = None,
 ) -> ParsedEventResult:
     """Parse plain-English disruption text into a strictly validated event batch JSON.
 
+    Provider priority: Groq (``GROQ_API_KEY``) -> Gemini (``GEMINI_API_KEY``) -> deterministic.
     Always runs ``EventValidator`` before returning (fails closed on invalid output).
     """
     cleaned = text.strip()
     if not cleaned:
         raise EventValidationError("Disruption text cannot be empty.")
 
-    effective_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "").strip()
-    effective_model = model_name or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+    effective_groq_key = (
+        groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "").strip()
+    )
+    effective_gemini_key = (
+        api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "").strip()
+    )
+    effective_groq_model = model_name or os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
+    effective_gemini_model = model_name or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
     warnings: list[str] = []
 
-    if effective_key:
-        parser_mode = "gemini"
-        raw_batch = _parse_with_gemini(
-            cleaned,
-            cutoff_day,
-            scenario_id,
-            orders_dataset,
-            engineers_dataset,
-            effective_key,
-            effective_model,
-        )
-    else:
+    raw_batch: dict[str, Any] | None = None
+    parser_mode = "deterministic"
+
+    if effective_groq_key:
+        try:
+            raw_batch = _parse_with_groq(
+                cleaned,
+                cutoff_day,
+                scenario_id,
+                orders_dataset,
+                engineers_dataset,
+                effective_groq_key,
+                effective_groq_model,
+            )
+            parser_mode = "groq"
+        except Exception:
+            warnings.append(
+                "Groq API unavailable or rejected request; trying fallback parser."
+            )
+            raw_batch = None
+
+    if raw_batch is None and effective_gemini_key:
+        try:
+            raw_batch = _parse_with_gemini(
+                cleaned,
+                cutoff_day,
+                scenario_id,
+                orders_dataset,
+                engineers_dataset,
+                effective_gemini_key,
+                effective_gemini_model,
+            )
+            parser_mode = "gemini"
+        except Exception:
+            warnings.append(
+                "Gemini API unavailable or rejected request; fell back to deterministic parser."
+            )
+            raw_batch = None
+
+    if raw_batch is None:
         parser_mode = "deterministic"
-        warnings.append(
-            "GEMINI_API_KEY not set; parsed using deterministic rule-based parser. "
-            "Review the generated JSON before running CP-SAT."
-        )
+        if not effective_groq_key and not effective_gemini_key:
+            warnings.append(
+                "No LLM API key configured (GROQ_API_KEY/GEMINI_API_KEY); "
+                "parsed using deterministic rule-based parser. "
+                "Review the generated JSON before running CP-SAT."
+            )
         clauses = re.split(r"(?:\band\b|;|,|\n|(?<!\d)\.(?!\d))", cleaned, flags=re.IGNORECASE)
         # Re-join simple multi-engineer leave phrases like "E1 and E5 on leave Days 4-5".
         if len(clauses) >= 2 and re.fullmatch(r"\s*(?:E\d+|[A-Za-z]+)\s*", clauses[0]):
