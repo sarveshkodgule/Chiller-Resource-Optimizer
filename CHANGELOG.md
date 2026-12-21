@@ -2,6 +2,16 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [1.1.0-fullstack] - 2026-12-21 — React + Vite Frontend, FastAPI Backend & MongoDB
+
+### Added
+- Added `backend/src/chiller_optimizer/db.py` (`MongoRepository` configured via `MONGODB_URI` and `MONGODB_DB` env vars, zero hardcoded credentials, graceful offline fallback).
+- Added `backend/src/chiller_optimizer/api.py` (FastAPI REST API: `/api/health`, `/api/skills`, `/api/event-types`, `/api/presets/scenario2-events`, `/api/orders`, `/api/engineers`, `/api/solve/baseline`, `/api/disrupt`, `/api/runs`, `/api/audit-logs`).
+- Pinned `fastapi==0.168.3`, `uvicorn==0.58.0`, `pymongo==4.20.3`, and `httpx==0.29.0` in `backend/pyproject.toml`.
+- Added `backend/tests/integration/test_api.py` (4 FastAPI integration tests).
+- Built React + Vite frontend under `frontend/` (`package.json`, `vite.config.js`, `index.html`, `.env.example`, `src/api.js`, `src/components/GanttChart.jsx`, `src/App.jsx`, `src/styles.css`).
+- Updated `.gitignore` for `frontend/node_modules/`, `frontend/dist/`, and `frontend/.env`.
+
 ## [1.0.0-backend] - 2026-12-21 — Phase D8: Simulation-Backed Mitigations, Reports & Backend Completion
 
 ### Added
