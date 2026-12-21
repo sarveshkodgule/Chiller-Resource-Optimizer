@@ -106,6 +106,9 @@ def solve_schedule(
     leave_windows: tuple[LeaveWindow, ...] = (),
     frozen_tasks: tuple[ScheduledTask, ...] = (),
     min_unfrozen_start_tick: int = 0,
+    task_earliest_start_ticks: dict[tuple[str, str], int] | None = None,
+    cancelled_order_ids: frozenset[str] = frozenset(),
+    rework_duration_ticks: dict[tuple[str, str], int] | None = None,
 ) -> ScheduleResult:
     """Build and solve a CP-SAT scheduling model with optional leave/freeze rules."""
     cfg = config or SolverConfig()
@@ -128,6 +131,8 @@ def solve_schedule(
     frozen_map: dict[tuple[str, str], ScheduledTask] = {
         (task.order_id, task.task_name): task for task in frozen_tasks
     }
+    release_map = task_earliest_start_ticks or {}
+    rework_map = rework_duration_ticks or {}
     model = cp_model.CpModel()
 
     task_start: dict[tuple[str, str], cp_model.IntVar] = {}
@@ -204,6 +209,10 @@ def solve_schedule(
                 engineer_intervals[frozen.assigned_engineer].append(fixed_interval)
                 continue
 
+            if order.order_id in cancelled_order_ids:
+                # Preserve historical frozen tasks above; drop unfinished cancelled tasks.
+                continue
+
             eligible_decisions = get_eligible_engineers(order, skill, engineers_dataset)
             if not eligible_decisions:
                 return ScheduleResult(
@@ -222,7 +231,8 @@ def solve_schedule(
                     ),
                 )
 
-            lb_start = min_unfrozen_start_tick
+            lb_start = max(min_unfrozen_start_tick, release_map.get(key, 0))
+            extra_rework_ticks = rework_map.get(key, 0)
             if lb_start > horizon_ticks:
                 return ScheduleResult(
                     scenario=orders_dataset.scenario,
@@ -253,7 +263,7 @@ def solve_schedule(
             option_bools: list[cp_model.IntVar] = []
             for decision in eligible_decisions:
                 assert decision.duration_ticks is not None
-                dur_ticks = decision.duration_ticks
+                dur_ticks = decision.duration_ticks + extra_rework_ticks
                 if lb_start + dur_ticks > horizon_ticks:
                     continue
 
@@ -317,6 +327,8 @@ def solve_schedule(
     weighted_terms: list[cp_model.LinearExpr] = []
 
     for order in orders_dataset.orders:
+        if order.order_id in cancelled_order_ids:
+            continue
         completion_var = task_end[(order.order_id, final_skill)]
         due_tick = order.due_day * TICKS_PER_DAY
         tardiness_var = model.NewIntVar(0, horizon_ticks, f"tardiness_{order.order_id}")
@@ -363,6 +375,9 @@ def solve_schedule(
                 scheduled_tasks.append(frozen)
                 continue
 
+            if order.order_id in cancelled_order_ids:
+                continue
+
             assigned_engineer: str | None = None
             assigned_duration_ticks = 0
             assigned_secondary = False
@@ -392,6 +407,8 @@ def solve_schedule(
 
     order_summaries: list[OrderSummary] = []
     for order in orders_dataset.orders:
+        if order.order_id in cancelled_order_ids:
+            continue
         completion_tick = int(solver.Value(task_end[(order.order_id, final_skill)]))
         tardiness_tick = max(0, completion_tick - order.due_day * TICKS_PER_DAY)
         completion_day = completion_tick / TICKS_PER_DAY

@@ -12,8 +12,9 @@ from chiller_optimizer.disruption_engine.events import (
     EventValidationError,
 )
 from chiller_optimizer.disruption_engine.manager import EventManager
-from chiller_optimizer.duration import days_to_ticks
+from chiller_optimizer.duration import coordinate_to_ticks, days_to_ticks
 from chiller_optimizer.models import (
+    TICKS_PER_DAY,
     EngineersDataset,
     LeaveWindow,
     Order,
@@ -39,7 +40,19 @@ D3_SUPPORTED_EVENT_TYPES: frozenset[EventType] = D2_SUPPORTED_EVENT_TYPES | froz
     }
 )
 
-SUPPORTED_EVENT_TYPES: frozenset[EventType] = D3_SUPPORTED_EVENT_TYPES
+D4_SUPPORTED_EVENT_TYPES: frozenset[EventType] = D3_SUPPORTED_EVENT_TYPES | frozenset(
+    {
+        EventType.ENGINEER_UNAVAILABLE,
+        EventType.ENGINEER_RETURNED,
+        EventType.ORDER_CANCELLED,
+        EventType.TASK_BLOCKED,
+        EventType.TASK_UNBLOCKED,
+        EventType.TASK_COMPLETED_EARLY,
+        EventType.REWORK_TASK_ADDED,
+    }
+)
+
+SUPPORTED_EVENT_TYPES: frozenset[EventType] = D4_SUPPORTED_EVENT_TYPES
 
 
 @dataclass(frozen=True)
@@ -53,6 +66,10 @@ class PlanningState:
     engineers_dataset: EngineersDataset
     leave_windows: tuple[LeaveWindow, ...]
     applied_events: tuple[DisruptionEvent, ...]
+    cancelled_order_ids: frozenset[str] = frozenset()
+    task_earliest_start_ticks: dict[tuple[str, str], int] | None = None
+    rework_duration_ticks: dict[tuple[str, str], int] | None = None
+    early_completed_end_ticks: dict[tuple[str, str], int] | None = None
 
 
 def _find_order_index(orders: list[Order], order_id: str, event_id: str) -> int:
@@ -89,6 +106,10 @@ class PlanningDataUpdater:
         existing_order_ids = {order.order_id for order in orders}
         valid_engineer_ids = {eng.engineer_id for eng in engineers_dataset.engineers}
         leave_windows: list[LeaveWindow] = []
+        cancelled_orders: set[str] = set()
+        task_release_ticks: dict[tuple[str, str], int] = {}
+        rework_ticks: dict[tuple[str, str], int] = {}
+        early_end_ticks: dict[tuple[str, str], int] = {}
         applied: list[DisruptionEvent] = []
 
         for event in batch.events:
@@ -111,7 +132,7 @@ class PlanningDataUpdater:
             payload = event.payload
             etype = event.event_type
 
-            if etype is EventType.ENGINEER_LEAVE:
+            if etype in (EventType.ENGINEER_LEAVE, EventType.ENGINEER_UNAVAILABLE):
                 eng_id = str(payload["engineer_id"])
                 if eng_id not in valid_engineer_ids:
                     raise EventValidationError(
@@ -122,11 +143,11 @@ class PlanningDataUpdater:
                         engineer_id=eng_id,
                         start_day=int(payload["start_day"]),
                         end_day=int(payload["end_day"]),
-                        reason=event.reason or "Leave",
+                        reason=event.reason or ("Unavailable" if etype is EventType.ENGINEER_UNAVAILABLE else "Leave"),
                     )
                 )
                 applied_msg = (
-                    f"Added leave for {eng_id} Days {payload['start_day']}-{payload['end_day']}."
+                    f"Marked {eng_id} unavailable Days {payload['start_day']}-{payload['end_day']}."
                 )
 
             elif etype is EventType.MULTIPLE_ENGINEER_LEAVE:
@@ -148,6 +169,18 @@ class PlanningDataUpdater:
                     f"Added leave for {', '.join(eng_ids)} "
                     f"Days {payload['start_day']}-{payload['end_day']}."
                 )
+
+            elif etype is EventType.ENGINEER_RETURNED:
+                eng_id = str(payload["engineer_id"])
+                return_day = int(payload["return_day"])
+                updated_leaves: list[LeaveWindow] = []
+                for lw in leave_windows:
+                    if lw.engineer_id != eng_id or lw.end_day < return_day:
+                        updated_leaves.append(lw)
+                    elif lw.start_day < return_day:
+                        updated_leaves.append(replace(lw, end_day=return_day - 1))
+                leave_windows = updated_leaves
+                applied_msg = f"Restored {eng_id} availability from Day {return_day}."
 
             elif etype is EventType.NEW_ORDER:
                 order_id = str(payload["order_id"])
@@ -213,6 +246,15 @@ class PlanningDataUpdater:
                     f"capacity_tr={new_capacity_tr}."
                 )
 
+            elif etype is EventType.ORDER_CANCELLED:
+                order_id = str(payload["order_id"])
+                _find_order_index(orders, order_id, event.event_id)
+                cancelled_orders.add(order_id)
+                applied_msg = (
+                    f"Cancelled order {order_id}; historical frozen tasks retained, "
+                    "unfinished work removed from active planning."
+                )
+
             elif etype in (EventType.TASK_DURATION_INCREASED, EventType.TASK_DURATION_DECREASED):
                 order_id = str(payload["order_id"])
                 task_name = str(payload["task_name"])
@@ -253,6 +295,46 @@ class PlanningDataUpdater:
                     f"Updated {order_id}/{task_name} duration {float(old_dur):g}d -> {new_dur:g}d."
                 )
 
+            elif etype is EventType.TASK_BLOCKED:
+                order_id = str(payload["order_id"])
+                task_name = str(payload["task_name"])
+                _find_order_index(orders, order_id, event.event_id)
+                blocked_until_day = int(payload["blocked_until_day"])
+                key = (order_id, task_name)
+                release_tick = blocked_until_day * TICKS_PER_DAY
+                task_release_ticks[key] = max(task_release_ticks.get(key, 0), release_tick)
+                applied_msg = (
+                    f"Blocked {order_id}/{task_name} until end of Day {blocked_until_day}."
+                )
+
+            elif etype is EventType.TASK_UNBLOCKED:
+                order_id = str(payload["order_id"])
+                task_name = str(payload["task_name"])
+                _find_order_index(orders, order_id, event.event_id)
+                task_release_ticks.pop((order_id, task_name), None)
+                applied_msg = f"Unblocked {order_id}/{task_name}."
+
+            elif etype is EventType.TASK_COMPLETED_EARLY:
+                order_id = str(payload["order_id"])
+                task_name = str(payload["task_name"])
+                _find_order_index(orders, order_id, event.event_id)
+                completed_day = float(payload["completed_day"])
+                early_end_ticks[(order_id, task_name)] = coordinate_to_ticks(completed_day)
+                applied_msg = (
+                    f"Recorded early completion of {order_id}/{task_name} at Day {completed_day:g}."
+                )
+
+            elif etype is EventType.REWORK_TASK_ADDED:
+                order_id = str(payload["order_id"])
+                task_name = str(payload["task_name"])
+                _find_order_index(orders, order_id, event.event_id)
+                add_ticks = days_to_ticks(float(payload["duration_days"]))
+                key = (order_id, task_name)
+                rework_ticks[key] = rework_ticks.get(key, 0) + add_ticks
+                applied_msg = (
+                    f"Added {float(payload['duration_days']):g}d rework to {order_id}/{task_name}."
+                )
+
             else:
                 raise EventValidationError(f"Unhandled event_type '{etype.value}'.")
 
@@ -279,4 +361,8 @@ class PlanningDataUpdater:
             engineers_dataset=engineers_dataset,
             leave_windows=tuple(leave_windows),
             applied_events=tuple(applied),
+            cancelled_order_ids=frozenset(cancelled_orders),
+            task_earliest_start_ticks=task_release_ticks,
+            rework_duration_ticks=rework_ticks,
+            early_completed_end_ticks=early_end_ticks,
         )
