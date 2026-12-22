@@ -244,3 +244,25 @@ class MongoRepository:
             .sort("logged_at", DESCENDING)
             .limit(limit)
         )
+
+    def save_active_schedule(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist a newly approved active schedule with an incrementing version number."""
+        if not self.ping():
+            return None
+        db = self._db()
+        existing = db.active_schedule.find_one({"_id": "current"})
+        next_version = int(existing.get("version", 0)) + 1 if existing else 1
+        doc = {
+            **payload,
+            "version": next_version,
+            "schedule_state": "ACTIVE",
+            "approved_at": datetime.now(UTC).isoformat(),
+        }
+        db.active_schedule.replace_one({"_id": "current"}, {"_id": "current", **doc}, upsert=True)
+        return doc
+
+    def get_active_schedule(self) -> dict[str, Any] | None:
+        """Return the currently approved active schedule, or None if none is assigned yet."""
+        if not self.ping():
+            return None
+        return self._db().active_schedule.find_one({"_id": "current"}, {"_id": 0})

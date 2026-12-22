@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 from dataclasses import asdict
@@ -10,11 +12,13 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from chiller_optimizer import __version__
 from chiller_optimizer.assistant import AssistantToolchain, ManagementAssistant
 from chiller_optimizer.data_loader import load_engineers, load_orders
+from chiller_optimizer.eligibility import get_eligible_engineers
 from chiller_optimizer.env_loader import load_env_file
 
 load_env_file()
@@ -105,6 +109,23 @@ class AssistantAskRequest(BaseModel):
     run_simulations: bool = True
 
 
+class ApproveScheduleRequest(BaseModel):
+    scenario_id: str = Field(..., min_length=1)
+    run_type: str = Field(default="baseline")
+    status: str = Field(..., min_length=1)
+    horizon_days: int
+    objective_weighted_tardiness_days: float | None = None
+    secondary_skill_multiplier: float | None = None
+    tasks: list[dict[str, Any]]
+    order_summaries: list[dict[str, Any]] = Field(default_factory=list)
+    engineers: list[dict[str, Any]] = Field(default_factory=list)
+    orders: list[dict[str, Any]] = Field(default_factory=list)
+    leave_windows: list[dict[str, Any]] = Field(default_factory=list)
+    cutoff_day: int | None = None
+    approved_by: str = Field(default="Manager", min_length=1)
+    approval_note: str = ""
+
+
 def _serialize_task(task: ScheduledTask) -> dict[str, Any]:
     return {
         "order_id": task.order_id,
@@ -114,6 +135,136 @@ def _serialize_task(task: ScheduledTask) -> dict[str, Any]:
         "end_day": task.end_day,
         "duration_days": task.duration_days,
         "is_secondary_skill": task.is_secondary_skill,
+    }
+
+
+def _compute_utilization_and_bottlenecks(
+    tasks: list[dict[str, Any]],
+    orders_ds: OrdersDataset,
+    engineers_ds: EngineersDataset,
+) -> dict[str, Any]:
+    """Compute guide-aligned utilization (%) and data-driven single-point-of-failure skills."""
+    makespan = max((float(t["end_day"]) for t in tasks), default=0.0)
+    utilization_rows: list[dict[str, Any]] = []
+    for eng in engineers_ds.engineers:
+        assigned = sum(
+            float(t["duration_days"])
+            for t in tasks
+            if t["assigned_engineer"] == eng.engineer_id
+        )
+        util_pct = round((assigned / makespan) * 100.0, 1) if makespan > 0 else 0.0
+        utilization_rows.append(
+            {
+                "engineer_id": eng.engineer_id,
+                "name": eng.name,
+                "assigned_days": round(assigned, 2),
+                "available_days": round(makespan, 2),
+                "utilization_pct": util_pct,
+                "primary_skills": list(eng.primary_skills),
+                "secondary_skills": list(eng.secondary_skills),
+            }
+        )
+
+    eng_name_map = {e.engineer_id: e.name for e in engineers_ds.engineers}
+    spof_skills: list[dict[str, Any]] = []
+    seen_spof: set[tuple[str, str, str]] = set()
+    for order in orders_ds.orders:
+        for skill in order.task_durations_days:
+            eligible = get_eligible_engineers(order, skill, engineers_ds)
+            if len(eligible) == 1:
+                only = eligible[0]
+                key = (order.order_id, skill, only.engineer_id)
+                if key not in seen_spof:
+                    seen_spof.add(key)
+                    spof_skills.append(
+                        {
+                            "order_id": order.order_id,
+                            "capacity_tr": order.capacity_tr,
+                            "skill": skill,
+                            "only_engineer_id": only.engineer_id,
+                            "only_engineer_name": eng_name_map.get(only.engineer_id, only.engineer_id),
+                        }
+                    )
+
+    highest = max(utilization_rows, key=lambda r: r["utilization_pct"], default=None)
+    return {
+        "measurement_window_days": round(makespan, 2),
+        "engineer_utilization": utilization_rows,
+        "primary_bottleneck": highest,
+        "single_point_of_failure_tasks": spof_skills,
+    }
+
+
+def _compute_schedule_diff(
+    active: dict[str, Any] | None,
+    draft_tasks: list[dict[str, Any]],
+    draft_order_summaries: list[dict[str, Any]],
+    draft_weighted_tardiness: float | None,
+) -> dict[str, Any]:
+    """Compare a proposed draft schedule against the currently approved active schedule."""
+    if not active:
+        return {
+            "has_active": False,
+            "weighted_tardiness_delta": None,
+            "changed_task_count": len(draft_tasks),
+            "order_diffs": [],
+        }
+
+    active_wt = active.get("objective_weighted_tardiness_days")
+    wt_delta = (
+        round(draft_weighted_tardiness - active_wt, 2)
+        if draft_weighted_tardiness is not None and active_wt is not None
+        else None
+    )
+
+    active_task_map = {
+        (t["order_id"], t["task_name"]): t for t in active.get("tasks", [])
+    }
+    draft_task_map = {(t["order_id"], t["task_name"]): t for t in draft_tasks}
+    changed_tasks = 0
+    for key in set(active_task_map) | set(draft_task_map):
+        a_t = active_task_map.get(key)
+        d_t = draft_task_map.get(key)
+        if (
+            a_t is None
+            or d_t is None
+            or a_t.get("assigned_engineer") != d_t.get("assigned_engineer")
+            or a_t.get("start_day") != d_t.get("start_day")
+            or a_t.get("end_day") != d_t.get("end_day")
+        ):
+            changed_tasks += 1
+
+    active_orders = {
+        o["order_id"]: o for o in active.get("order_summaries", [])
+    }
+    order_diffs: list[dict[str, Any]] = []
+    for d_o in draft_order_summaries:
+        oid = d_o["order_id"]
+        a_o = active_orders.get(oid)
+        if a_o is None:
+            status = "NEW_ORDER"
+            delta = None
+        else:
+            delta = round(float(d_o["completion_day"]) - float(a_o["completion_day"]), 2)
+            status = "SLIPPED" if delta > 0 else ("IMPROVED" if delta < 0 else "UNCHANGED")
+        order_diffs.append(
+            {
+                "order_id": oid,
+                "active_completion_day": a_o["completion_day"] if a_o else None,
+                "draft_completion_day": d_o["completion_day"],
+                "delta_days": delta,
+                "status": status,
+            }
+        )
+
+    return {
+        "has_active": True,
+        "active_version": active.get("version"),
+        "active_weighted_tardiness_days": active_wt,
+        "draft_weighted_tardiness_days": draft_weighted_tardiness,
+        "weighted_tardiness_delta": wt_delta,
+        "changed_task_count": changed_tasks,
+        "order_diffs": order_diffs,
     }
 
 
@@ -310,6 +461,158 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
             },
             "persisted": True,
         }
+
+    @app.get("/api/schedule/active")
+    def get_active_schedule() -> dict[str, Any]:
+        active = repo.get_active_schedule()
+        return {"active": active, "mongodb": "connected" if repo.ping() else "disconnected"}
+
+    @app.get("/api/schedule/auto-preview")
+    def get_auto_preview_schedule() -> dict[str, Any]:
+        orders_ds, engineers_ds = _load_current_datasets(repo)
+        config = SolverConfig()
+        result = solve_baseline_schedule(orders_ds, engineers_ds, config)
+        tasks = [_serialize_task(t) for t in result.tasks]
+        order_summaries = [asdict(s) for s in result.order_summaries]
+        active = repo.get_active_schedule()
+        analytics = (
+            _compute_utilization_and_bottlenecks(tasks, orders_ds, engineers_ds)
+            if result.has_solution
+            else None
+        )
+        diff = _compute_schedule_diff(
+            active,
+            tasks,
+            order_summaries,
+            result.objective_weighted_tardiness_days,
+        )
+        return {
+            "scenario_id": orders_ds.scenario,
+            "run_type": "baseline",
+            "schedule_state": "DRAFT_PREVIEW",
+            "status": result.status.value,
+            "has_solution": result.has_solution,
+            "horizon_days": result.horizon_days,
+            "wall_time_seconds": round(result.wall_time_seconds, 4),
+            "objective_weighted_tardiness_days": result.objective_weighted_tardiness_days,
+            "secondary_skill_multiplier": engineers_ds.secondary_skill_multiplier,
+            "message": result.message,
+            "tasks": tasks,
+            "order_summaries": order_summaries,
+            "engineers": [
+                {"engineer_id": e.engineer_id, "name": e.name}
+                for e in engineers_ds.engineers
+            ],
+            "orders": [
+                {"order_id": o.order_id, "due_day": o.due_day, "chiller_type": o.chiller_type}
+                for o in orders_ds.orders
+            ],
+            "analytics": analytics,
+            "diff_vs_active": diff,
+            "active_version": active.get("version") if active else None,
+        }
+
+    @app.post("/api/schedule/approve")
+    def approve_schedule(req: ApproveScheduleRequest) -> dict[str, Any]:
+        if not req.tasks:
+            raise HTTPException(status_code=400, detail="Cannot approve an empty schedule.")
+        saved = repo.save_active_schedule(
+            {
+                "scenario_id": req.scenario_id,
+                "run_type": req.run_type,
+                "status": req.status,
+                "horizon_days": req.horizon_days,
+                "objective_weighted_tardiness_days": req.objective_weighted_tardiness_days,
+                "secondary_skill_multiplier": req.secondary_skill_multiplier,
+                "tasks": req.tasks,
+                "order_summaries": req.order_summaries,
+                "engineers": req.engineers,
+                "orders": req.orders,
+                "leave_windows": req.leave_windows,
+                "cutoff_day": req.cutoff_day,
+                "approved_by": req.approved_by.strip(),
+                "approval_note": req.approval_note.strip(),
+            }
+        )
+        if saved is None:
+            raise HTTPException(
+                status_code=503,
+                detail="MongoDB is not connected; start MongoDB to approve and lock schedules.",
+            )
+        repo.save_run(
+            {
+                "scenario_id": req.scenario_id,
+                "run_type": f"approved_{req.run_type}",
+                "status": req.status,
+                "weighted_tardiness_days": req.objective_weighted_tardiness_days,
+                "task_count": len(req.tasks),
+                "horizon_days": req.horizon_days,
+                "approved_by": req.approved_by.strip(),
+                "version": saved["version"],
+            }
+        )
+        repo.save_audit_entries(
+            req.scenario_id,
+            [
+                {
+                    "sequence": 1,
+                    "event_id": f"APPROVE-V{saved['version']}",
+                    "event_type": "SCHEDULE_APPROVED",
+                    "status": "APPLIED",
+                    "message": (
+                        f"Schedule v{saved['version']} ({req.run_type}) approved by "
+                        f"{req.approved_by.strip()}."
+                    ),
+                }
+            ],
+        )
+        return {"active": saved, "persisted": True}
+
+    @app.get("/api/export/csv")
+    def export_schedule_csv() -> StreamingResponse:
+        active = repo.get_active_schedule()
+        if active and active.get("tasks"):
+            tasks = active["tasks"]
+            filename = f"{active.get('scenario_id', 'schedule')}_v{active.get('version', 1)}.csv"
+        else:
+            orders_ds, engineers_ds = _load_current_datasets(repo)
+            result = solve_baseline_schedule(orders_ds, engineers_ds, SolverConfig())
+            if not result.has_solution:
+                raise HTTPException(status_code=409, detail="No feasible schedule available to export.")
+            tasks = [_serialize_task(t) for t in result.tasks]
+            filename = "scenario1_schedule.csv"
+
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "Order_ID",
+                "Task_Name",
+                "Assigned_Engineer",
+                "Start_Day",
+                "End_Day",
+                "Duration_Days",
+                "Is_Secondary_Skill",
+            ]
+        )
+        for t in sorted(tasks, key=lambda r: (r["order_id"], float(r["start_day"]))):
+            writer.writerow(
+                [
+                    t["order_id"],
+                    t["task_name"],
+                    t["assigned_engineer"],
+                    t["start_day"],
+                    t["end_day"],
+                    t["duration_days"],
+                    t["is_secondary_skill"],
+                ]
+            )
+        buf.seek(0)
+        return StreamingResponse(
+            iter([buf.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.post("/api/solve/baseline")
     def solve_baseline(req: SolveBaselineRequest) -> dict[str, Any]:

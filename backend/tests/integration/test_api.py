@@ -25,6 +25,7 @@ class FakeMongoRepository:
         self.engineers: list[Engineer] = []
         self.runs: list[dict[str, Any]] = []
         self.audit_logs: list[dict[str, Any]] = []
+        self.active_schedule: dict[str, Any] | None = None
 
     def ping(self) -> bool:
         return True
@@ -63,6 +64,19 @@ class FakeMongoRepository:
 
     def list_audit_logs(self, limit: int = 100):
         return self.audit_logs[:limit]
+
+    def save_active_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        next_version = int(self.active_schedule.get("version", 0)) + 1 if self.active_schedule else 1
+        self.active_schedule = {
+            **payload,
+            "version": next_version,
+            "schedule_state": "ACTIVE",
+            "approved_at": "2026-12-22T00:00:00+00:00",
+        }
+        return self.active_schedule
+
+    def get_active_schedule(self) -> dict[str, Any] | None:
+        return self.active_schedule
 
 
 class TestFastAPI(unittest.TestCase):
@@ -203,6 +217,74 @@ class TestFastAPI(unittest.TestCase):
             self.assertEqual(body["assistant_mode"], "deterministic")
             self.assertTrue(body["grounded"])
             self.assertEqual(len(body["tool_data"]["engineers"]), 5)
+
+    def test_auto_preview_approve_active_diff_and_csv_export(self) -> None:
+        preview = self.client.get("/api/schedule/auto-preview")
+        self.assertEqual(preview.status_code, 200)
+        p_json = preview.json()
+        self.assertEqual(p_json["schedule_state"], "DRAFT_PREVIEW")
+        self.assertEqual(p_json["status"], "OPTIMAL")
+        self.assertEqual(p_json["objective_weighted_tardiness_days"], 12.5)
+        self.assertFalse(p_json["diff_vs_active"]["has_active"])
+        self.assertIsNotNone(p_json["analytics"]["primary_bottleneck"])
+        self.assertGreater(len(p_json["analytics"]["single_point_of_failure_tasks"]), 0)
+
+        approve = self.client.post(
+            "/api/schedule/approve",
+            json={
+                "scenario_id": p_json["scenario_id"],
+                "run_type": "baseline",
+                "status": p_json["status"],
+                "horizon_days": p_json["horizon_days"],
+                "objective_weighted_tardiness_days": p_json["objective_weighted_tardiness_days"],
+                "secondary_skill_multiplier": p_json["secondary_skill_multiplier"],
+                "tasks": p_json["tasks"],
+                "order_summaries": p_json["order_summaries"],
+                "engineers": p_json["engineers"],
+                "orders": p_json["orders"],
+                "approved_by": "Plant Manager",
+            },
+        )
+        self.assertEqual(approve.status_code, 200)
+        self.assertEqual(approve.json()["active"]["version"], 1)
+        self.assertEqual(approve.json()["active"]["schedule_state"], "ACTIVE")
+
+        active = self.client.get("/api/schedule/active").json()["active"]
+        self.assertIsNotNone(active)
+        self.assertEqual(active["approved_by"], "Plant Manager")
+
+        # Add a new order and verify auto-preview detects diff vs active v1.
+        add_ord = self.client.post(
+            "/api/orders",
+            json={
+                "order_id": "ORD-999",
+                "chiller_type": "60 TR Draft Diff Test",
+                "capacity_tr": 60,
+                "priority_weight": 3,
+                "due_day": 10,
+                "task_durations_days": {
+                    "Thermal Sizing": 1,
+                    "3D CAD Modeling": 1,
+                    "Sheet Metal & Piping": 1,
+                    "Electrical & PLC": 1,
+                    "2D Manufacturing Drawings": 1,
+                },
+            },
+        )
+        self.assertEqual(add_ord.status_code, 201)
+        preview2 = self.client.get("/api/schedule/auto-preview").json()
+        self.assertTrue(preview2["diff_vs_active"]["has_active"])
+        self.assertEqual(preview2["diff_vs_active"]["active_version"], 1)
+        self.assertGreater(preview2["diff_vs_active"]["changed_task_count"], 0)
+
+        csv_resp = self.client.get("/api/export/csv")
+        self.assertEqual(csv_resp.status_code, 200)
+        lines = [line.strip() for line in csv_resp.text.splitlines() if line.strip()]
+        self.assertEqual(
+            lines[0],
+            "Order_ID,Task_Name,Assigned_Engineer,Start_Day,End_Day,Duration_Days,Is_Secondary_Skill",
+        )
+        self.assertEqual(len(lines), 21)  # header + 20 tasks from active v1
 
 
 if __name__ == "__main__":
