@@ -25,6 +25,11 @@ export const api = {
     request("/api/engineers", { method: "POST", body: JSON.stringify(payload) }),
   solveBaseline: (payload = {}) =>
     request("/api/solve/baseline", { method: "POST", body: JSON.stringify(payload) }),
+  getActiveSchedule: () => request("/api/schedule/active"),
+  getAutoPreview: () => request("/api/schedule/auto-preview"),
+  approveSchedule: (payload) =>
+    request("/api/schedule/approve", { method: "POST", body: JSON.stringify(payload) }),
+  exportCsvUrl: () => `${BASE_URL}/api/export/csv`,
   parseDisruptionText: (payload) =>
     request("/api/disrupt/parse-text", { method: "POST", body: JSON.stringify(payload) }),
   runDisruption: (payload) =>

@@ -17,6 +17,9 @@ export default function App() {
   const [engineers, setEngineers] = useState([]);
   const [secondaryMultiplier, setSecondaryMultiplier] = useState(null);
   const [baseline, setBaseline] = useState(null);
+  const [activeSchedule, setActiveSchedule] = useState(null);
+  const [approverName, setApproverName] = useState("Manager");
+  const [notice, setNotice] = useState("");
   const [disruptionResult, setDisruptionResult] = useState(null);
   const [eventJson, setEventJson] = useState("");
   const [nlText, setNlText] = useState("");
@@ -75,10 +78,20 @@ export default function App() {
     setAuditLogs(a.audit_logs || []);
   }
 
+  async function refreshPreview() {
+    const [activeRes, previewRes] = await Promise.all([
+      api.getActiveSchedule(),
+      api.getAutoPreview(),
+    ]);
+    setActiveSchedule(activeRes.active || null);
+    setBaseline(previewRes);
+  }
+
   useEffect(() => {
     (async () => {
       try {
         await refreshCore();
+        await refreshPreview();
         const preset = await api.getScenario2Preset();
         setEventJson(JSON.stringify(preset, null, 2));
       } catch (err) {
@@ -89,18 +102,50 @@ export default function App() {
 
   function switchTab(nextTab) {
     setError("");
+    setNotice("");
     setTab(nextTab);
     if (nextTab === "data") {
       refreshHistory().catch(() => {});
     }
   }
 
-  async function handleSolveBaseline() {
+  async function handleRefreshPreview() {
     setError("");
+    setNotice("");
     setLoading(true);
     try {
-      const res = await api.solveBaseline({});
-      setBaseline(res);
+      await refreshPreview();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleApproveSchedule(candidate) {
+    if (!candidate?.tasks?.length) return;
+    setError("");
+    setNotice("");
+    setLoading(true);
+    try {
+      const res = await api.approveSchedule({
+        scenario_id: candidate.scenario_id,
+        run_type: candidate.run_type || "baseline",
+        status: candidate.status,
+        horizon_days: candidate.horizon_days,
+        objective_weighted_tardiness_days: candidate.objective_weighted_tardiness_days,
+        secondary_skill_multiplier: candidate.secondary_skill_multiplier,
+        tasks: candidate.tasks,
+        order_summaries: candidate.order_summaries || [],
+        engineers: candidate.engineers || engineers,
+        orders: candidate.orders || orders,
+        leave_windows: candidate.leave_windows || [],
+        cutoff_day: candidate.cutoff_day ?? null,
+        approved_by: approverName.trim() || "Manager",
+      });
+      setActiveSchedule(res.active);
+      setNotice(`Schedule v${res.active.version} approved and assigned.`);
+      await refreshPreview();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -203,8 +248,10 @@ export default function App() {
         due_day: Number(newOrder.due_day),
       });
       await refreshCore();
+      await refreshPreview();
       setNewOrder((prev) => ({ ...prev, order_id: "", chiller_type: "" }));
       setShowAddOrder(false);
+      setNotice("Order added — draft schedule preview updated.");
     } catch (err) {
       setError(err.message);
     }
@@ -227,8 +274,10 @@ export default function App() {
           .filter(Boolean),
       });
       await refreshCore();
+      await refreshPreview();
       setNewEngineer({ engineer_id: "", name: "", primary_skills: "", secondary_skills: "" });
       setShowAddEngineer(false);
+      setNotice("Engineer added — draft schedule preview updated.");
     } catch (err) {
       setError(err.message);
     }
@@ -261,10 +310,55 @@ export default function App() {
       </nav>
 
       {error && <div className="banner banner-error">{error}</div>}
+      {notice && <div className="banner banner-ok">{notice}</div>}
 
       {/* SCHEDULE */}
       {tab === "schedule" && (
         <>
+          <div
+            className={`approval-bar ${
+              baseline?.diff_vs_active?.has_active && baseline.diff_vs_active.changed_task_count === 0
+                ? "approval-active"
+                : "approval-draft"
+            }`}
+          >
+            <div>
+              <strong>
+                {baseline?.diff_vs_active?.has_active && baseline.diff_vs_active.changed_task_count === 0
+                  ? `Active Schedule (v${activeSchedule?.version})`
+                  : activeSchedule
+                  ? `Draft Preview (changes vs. Active v${activeSchedule.version}: ${baseline?.diff_vs_active?.changed_task_count ?? 0} task(s))`
+                  : "Draft Preview — Not Yet Approved"}
+              </strong>
+              <div className="muted">
+                {activeSchedule
+                  ? `Last approved by ${activeSchedule.approved_by} (v${activeSchedule.version}, tardiness ${activeSchedule.objective_weighted_tardiness_days}d)`
+                  : "Automatically computed by CP-SAT. Review below and click Approve & Assign."}
+              </div>
+            </div>
+            <div className="approval-actions">
+              <input
+                style={{ width: "130px" }}
+                placeholder="Approved by"
+                value={approverName}
+                onChange={(e) => setApproverName(e.target.value)}
+              />
+              <button
+                className="btn"
+                onClick={() => handleApproveSchedule(baseline)}
+                disabled={loading || !baseline?.has_solution}
+              >
+                Approve & Assign
+              </button>
+              <button className="btn btn-secondary" onClick={handleRefreshPreview} disabled={loading}>
+                {loading ? "Updating..." : "Refresh Preview"}
+              </button>
+              <a className="btn btn-secondary" href={api.exportCsvUrl()} style={{ textDecoration: "none" }}>
+                Export CSV
+              </a>
+            </div>
+          </div>
+
           <div className="kpi-grid">
             <div className="kpi">
               <div className="kpi-label">Orders</div>
@@ -288,12 +382,45 @@ export default function App() {
             </div>
           </div>
 
+          {baseline?.diff_vs_active?.has_active && baseline.diff_vs_active.changed_task_count > 0 && (
+            <section className="card">
+              <h2>
+                Draft vs. Active v{baseline.diff_vs_active.active_version} Diff
+              </h2>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Order</th>
+                      <th>Active Done</th>
+                      <th>Draft Done</th>
+                      <th>Change</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {baseline.diff_vs_active.order_diffs.map((d) => (
+                      <tr key={d.order_id}>
+                        <td>{d.order_id}</td>
+                        <td>{d.active_completion_day ?? "—"}</td>
+                        <td>{d.draft_completion_day}</td>
+                        <td>
+                          {d.delta_days != null ? `${d.delta_days > 0 ? "+" : ""}${d.delta_days}d` : "—"}
+                        </td>
+                        <td>
+                          <span className={`badge badge-${d.status.toLowerCase()}`}>{d.status}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
           <section className="card">
             <div className="card-header">
-              <h2>Baseline Schedule</h2>
-              <button className="btn" onClick={handleSolveBaseline} disabled={loading}>
-                {loading ? "Solving..." : "Solve Baseline"}
-              </button>
+              <h2>Schedule Gantt ({baseline?.schedule_state === "DRAFT_PREVIEW" ? "Draft Preview" : "Baseline"})</h2>
             </div>
             <GanttChart
               tasks={baseline?.tasks || []}
@@ -302,6 +429,59 @@ export default function App() {
               secondaryMultiplier={baseline?.secondary_skill_multiplier ?? secondaryMultiplier}
             />
           </section>
+
+          {baseline?.analytics && (
+            <section className="card">
+              <h2>
+                Utilization & Bottleneck Analysis ({baseline.analytics.measurement_window_days}d window)
+              </h2>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Engineer</th>
+                      <th>Assigned</th>
+                      <th>Available</th>
+                      <th>Utilization</th>
+                      <th style={{ width: "200px" }}>Load</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {baseline.analytics.engineer_utilization.map((u) => (
+                      <tr key={u.engineer_id}>
+                        <td>
+                          <strong>{u.engineer_id}</strong> — {u.name}
+                        </td>
+                        <td>{u.assigned_days}d</td>
+                        <td>{u.available_days}d</td>
+                        <td>{u.utilization_pct}%</td>
+                        <td>
+                          <div className="util-bar-track">
+                            <div
+                              className={`util-bar-fill ${u.utilization_pct >= 80 ? "util-bar-high" : ""}`}
+                              style={{ width: `${Math.min(u.utilization_pct, 100)}%` }}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {baseline.analytics.single_point_of_failure_tasks?.length > 0 && (
+                <div style={{ marginTop: "12px" }}>
+                  <strong style={{ fontSize: "0.86rem" }}>Single-Point-of-Failure Tasks (1 eligible engineer):</strong>
+                  <div className="spof-list">
+                    {baseline.analytics.single_point_of_failure_tasks.map((s) => (
+                      <span key={`${s.order_id}-${s.skill}`} className="spof-chip">
+                        {s.order_id} · {s.skill} → {s.only_engineer_id} ({s.only_engineer_name})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
 
           {baseline?.order_summaries?.length > 0 && (
             <section className="card">
@@ -416,7 +596,16 @@ export default function App() {
               </div>
 
               <section className="card">
-                <h2>Updated Schedule</h2>
+                <div className="card-header">
+                  <h2>Updated Schedule (Draft)</h2>
+                  <button
+                    className="btn"
+                    onClick={() => handleApproveSchedule(disruptionResult)}
+                    disabled={loading}
+                  >
+                    Approve & Assign
+                  </button>
+                </div>
                 <GanttChart
                   tasks={disruptionResult.tasks}
                   engineers={disruptionResult.engineers}
