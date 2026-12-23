@@ -112,6 +112,11 @@ class PlanningState:
     approved_overtime: tuple[OvertimeApproval, ...] = ()
     resource_costs_per_day: dict[str, float] | None = None
     resume_interrupted: bool = False
+    # What this batch itself changed, without events carried over from an earlier replan
+    # (those are already part of the plan being repaired).
+    new_rework_ticks: dict[tuple[str, str], int] | None = None
+    changed_duration_keys: frozenset[tuple[str, str]] = frozenset()
+    new_early_keys: frozenset[tuple[str, str]] = frozenset()
 
 
 def _find_order_index(orders: list[Order], order_id: str, event_id: str) -> int:
@@ -142,8 +147,12 @@ class PlanningDataUpdater:
         batch: DisruptionEventBatch,
         *,
         event_manager: EventManager | None = None,
+        carried_event_count: int = 0,
     ) -> PlanningState:
-        """Apply all events in ``batch`` sequentially onto a cloned planning state."""
+        """Apply all events in ``batch`` sequentially onto a cloned planning state.
+
+        The first ``carried_event_count`` events come from an earlier, approved replan.
+        """
         orders: list[Order] = list(orders_dataset.orders)
         engineers: list[Engineer] = list(engineers_dataset.engineers)
         existing_order_ids = {order.order_id for order in orders}
@@ -152,6 +161,9 @@ class PlanningDataUpdater:
         cancelled_orders: set[str] = set()
         task_release_ticks: dict[tuple[str, str], int] = {}
         rework_ticks: dict[tuple[str, str], int] = {}
+        new_rework_ticks: dict[tuple[str, str], int] = {}
+        changed_durations: set[tuple[str, str]] = set()
+        new_early_keys: set[tuple[str, str]] = set()
         early_end_ticks: dict[tuple[str, str], int] = {}
         skill_blackouts: list[tuple[str, int, int]] = []
         skill_effective_ticks: dict[tuple[str, str], int] = {}
@@ -161,7 +173,8 @@ class PlanningDataUpdater:
         resource_costs: dict[str, float] = {}
         applied: list[DisruptionEvent] = []
 
-        for event in batch.events:
+        for event_index, event in enumerate(batch.events):
+            is_new = event_index >= carried_event_count
             if event.event_type not in self._supported:
                 msg = (
                     f"Event '{event.event_id}' ({event.event_type.value}) is not yet "
@@ -283,6 +296,8 @@ class PlanningDataUpdater:
                 new_durations = dict(old_order.task_durations_days)
                 if "task_durations_days" in payload:
                     for skill_name, dur in payload["task_durations_days"].items():
+                        if is_new and new_durations[skill_name] != float(dur):
+                            changed_durations.add((order_id, skill_name))
                         new_durations[skill_name] = float(dur)
                 orders[idx] = replace(
                     old_order,
@@ -339,6 +354,8 @@ class PlanningDataUpdater:
                 days_to_ticks(new_dur)
                 new_durations = dict(old_order.task_durations_days)
                 new_durations[task_name] = new_dur
+                if is_new:
+                    changed_durations.add((order_id, task_name))
                 orders[idx] = replace(old_order, task_durations_days=new_durations)
                 applied_msg = (
                     f"Updated {order_id}/{task_name} duration {float(old_dur):g}d -> {new_dur:g}d."
@@ -369,6 +386,8 @@ class PlanningDataUpdater:
                 _find_order_index(orders, order_id, event.event_id)
                 completed_day = float(payload["completed_day"])
                 early_end_ticks[(order_id, task_name)] = coordinate_to_ticks(completed_day)
+                if is_new:
+                    new_early_keys.add((order_id, task_name))
                 applied_msg = (
                     f"Recorded early completion of {order_id}/{task_name} at Day {completed_day:g}."
                 )
@@ -380,6 +399,8 @@ class PlanningDataUpdater:
                 add_ticks = days_to_ticks(float(payload["duration_days"]))
                 key = (order_id, task_name)
                 rework_ticks[key] = rework_ticks.get(key, 0) + add_ticks
+                if is_new:
+                    new_rework_ticks[key] = new_rework_ticks.get(key, 0) + add_ticks
                 applied_msg = (
                     f"Added {float(payload['duration_days']):g}d rework to {order_id}/{task_name}."
                 )
@@ -600,4 +621,7 @@ class PlanningDataUpdater:
             engineer_latest_end_ticks=eng_latest_ticks,
             approved_overtime=tuple(overtime_approvals),
             resource_costs_per_day=resource_costs,
+            new_rework_ticks=new_rework_ticks,
+            changed_duration_keys=frozenset(changed_durations),
+            new_early_keys=frozenset(new_early_keys),
         )

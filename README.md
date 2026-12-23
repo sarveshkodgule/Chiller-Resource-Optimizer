@@ -24,9 +24,22 @@ Anil (E1) is on leave on Days 3–5 and the urgent order ORD-105 arrives.
 | ORD-102 | 2 | 12 | 12.5 | 13 | **Slips 0.5 d** |
 | ORD-103 | 4 | 16 | 18 | 22 | **Slips 4 d** |
 | ORD-104 | 1 | 15 | 18.5 | 17 | 1.5 d earlier |
-| ORD-105 | 4 | 11 | – | 9.5 | New, on time |
+| ORD-105 | 4 | 11 | – | 9 | New, on time |
 
 **If Anil can continue his interrupted work:** he had finished one of the three days of thermal sizing for ORD-103 before his leave. The plan above restarts that task from zero, which is the cautious reading of the brief. If he continues where he stopped, weighted tardiness falls from 28 to **23** ([CSV](results/scenario2_resume_schedule.csv), [chart](results/scenario2_resume_gantt.png)).
+
+### Does the urgent order delay the others?
+
+Yes, but the leave causes most of the delay. Each event was also solved on its own:
+
+| Case | Weighted tardiness |
+|---|---:|
+| No disruption | 12.5 |
+| Urgent order only | 16 |
+| Leave only | 25.5 |
+| Both | 28 |
+
+ORD-105 itself is on time in every case, so all of the lateness falls on the existing orders. It adds 3.5 when nobody is away, and 2.5 on top of the leave. In the combined plan, ORD-102 and ORD-103 slip.
 
 ORD-103 cannot meet its due date in either scenario: its tasks add up to 17 days and it is due on Day 16.
 
@@ -45,7 +58,7 @@ Utilization alone is misleading: Anil is the least busy engineer, yet orders wai
 
 | Engineer | Utilization S1 | Utilization S2 | Tardiness removed by one extra, S1 | S2 |
 |---|---:|---:|---:|---:|
-| E1 Anil | 32.4% | 31.6% | **5** | **9** |
+| E1 Anil | 32.4% | 36.8% | **5** | **9** |
 | E2 Priya | 62.2% | 54.5% | 4 | 3 |
 | E3 Rohan | 67.6% | 68.2% | **5** | 3 |
 | E4 Sneha | 45.9% | 47.7% | 0.5 | 0 |
@@ -55,7 +68,19 @@ Utilization alone is misleading: Anil is the least busy engineer, yet orders wai
 - **Scenario 2:** Anil is the clear bottleneck.
 - **Single points of failure:** Anil for thermal sizing above 200 TR, and Vikram for all electrical work.
 
-Utilization is assigned days divided by schedule length, excluding leave.
+Utilization is assigned days divided by schedule length, excluding leave. The day Anil lost when his ORD-103 task was interrupted counts as assigned.
+
+**Where orders wait** (total days that an order was ready for a step but nobody had started it):
+
+| Step | S1 | S2 |
+|---|---:|---:|
+| Thermal sizing | 5 | **12.5** |
+| 3D CAD | 2.5 | 0.5 |
+| Electrical & PLC | 2.5 | 0 |
+| Sheet metal & piping | 0 | 0 |
+| 2D drawings | 0 | 0 |
+
+The longest queue is at thermal sizing in both scenarios, which agrees with the what-if test.
 
 ## Why CP-SAT
 
@@ -72,13 +97,14 @@ This is constraint optimization, not a trained model. The optional LLM only turn
 - Each task gets exactly one eligible engineer, and phases run in order.
 - No engineer has overlapping tasks or works during leave.
 - Time is counted in half days, because secondary-skill durations round up to 0.5 day.
-- The solver first minimizes `Σ weight × max(0, completion − due)`. A second pass keeps that value and removes avoidable idle gaps.
+- The solver first minimizes `Σ weight × max(0, completion − due)`. A second pass keeps that value, removes avoidable idle gaps, and finishes each order as early as possible.
 
 ## Assumptions
 
 - **Day numbering:** `Start_Day` and `End_Day` count elapsed days. Start 0 is the morning of Day 1, and End 4 is the end of Day 4.
 - **Work in progress on Day 3:** Tasks already started stay with the same engineer. The exception is Anil's ORD-103 task, which is interrupted by his leave and restarts from zero. Both options are solved: restart gives 28, resume gives 23. Only the same engineer can resume a task.
 - Tasks are not split between engineers, and durations are fixed.
+- Overtime shortens tasks that have not started, not tasks already running.
 - Rohan's thermal sizing uses the same 1.25x duration as the other secondary skills.
 
 ## How to run
@@ -125,9 +151,13 @@ Open http://localhost:5173. The app has three steps:
 
 1. **Team & Orders:** see and change the data.
 2. **Plan:** the best schedule, late orders, and the bottleneck. Approve it and download the CSV.
-3. **Disruption:** add what happened (leave, urgent order, cancellation, new due date, and more), find a new plan, and compare the actions a manager can take.
+3. **Disruption:** add what happened (leave, urgent order, cancellation, new due date, rework, and more), find a new plan, and compare the actions a manager can take. After you approve a plan, the next disruption can continue from it, so earlier events are not lost.
+
+The approver's name is saved with every approved plan. If the orders or engineers change later, the app marks the approved plan as outdated.
 
 To enable the LLM features, set `GROQ_API_KEY` or `GEMINI_API_KEY` in `backend/.env`; without a key, built-in rules are used.
+
+To require a login, set `APP_PASSWORD` in `backend/.env`. The browser then asks for a user name and this shared password, and the user name is recorded on approvals. Use HTTPS if the app is reachable from other computers.
 
 ## Project structure
 
@@ -140,7 +170,8 @@ backend/
     duration.py            1.25x rounding and half-day units
     scheduler.py           CP-SAT model
     disruption.py          Freeze, re-plan, and compare
-    bottleneck.py          Utilization and what-if bottleneck ranking
+    replanning.py          Repeated disruptions on top of an approved plan
+    bottleneck.py          Utilization, waiting time, and what-if ranking
     visualization.py       Gantt charts (HTML and PNG)
     export.py              CSV export and independent validator
     disruption_engine/     General disruption events and mitigations

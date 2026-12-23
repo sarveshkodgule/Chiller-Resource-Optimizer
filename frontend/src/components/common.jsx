@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 
 export const SHORT_SKILL = {
   "Thermal Sizing": "Thermal",
@@ -63,6 +63,50 @@ export function Details({ title, children }) {
       <summary>{title}</summary>
       <div className="details-body">{children}</div>
     </details>
+  );
+}
+
+/** Approve button with the name that is recorded on the approval. */
+export function ApproveForm({ label, busy, onApprove }) {
+  const [name, setName] = useState(() => localStorage.getItem("approver") || "");
+  return (
+    <form
+      className="approve-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        localStorage.setItem("approver", name.trim());
+        onApprove(name.trim());
+      }}
+    >
+      <input
+        required
+        pattern=".*\S.*"
+        maxLength={100}
+        aria-label="Your name"
+        placeholder="Your name"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <button className="btn" disabled={busy}>
+        {label}
+      </button>
+    </form>
+  );
+}
+
+export function WaitingTable({ waiting }) {
+  return (
+    <>
+      <h3>Where do orders wait?</h3>
+      <p className="muted">Days that orders were ready for a step but nobody had started it.</p>
+      <Table
+        head={["Step", "Total waiting", "Orders that waited"]}
+        rows={waiting.map((w) => ({
+          key: w.skill,
+          cells: [SHORT_SKILL[w.skill] || w.skill, `${w.waiting_days}d`, w.waiting_orders],
+        }))}
+      />
+    </>
   );
 }
 

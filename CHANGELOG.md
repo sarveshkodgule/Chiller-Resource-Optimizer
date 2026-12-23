@@ -2,6 +2,31 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [1.5.0] - 2026-12-23 — Reliable Re-planning, Approvals & Waiting Time
+
+### Added
+- A second disruption can continue from the approved plan and keeps its earlier events.
+- Waiting time per step in the bottleneck analysis.
+- "What caused the delay": leave and the new order are also solved separately.
+- Approver name on every approval, and optional login with `APP_PASSWORD`.
+- Approved plans are marked as outdated when orders or engineers change.
+- Rework can be added in the web UI.
+
+### Changed
+- Utilization counts work lost to an interruption (Anil in Scenario 2: 31.6% to 36.8%).
+- Only plans calculated by the server can be approved, by `plan_id`.
+- The clean-up pass finishes orders as early as possible. ORD-105 now finishes on Day 9 instead of 9.5; the score is still 28.
+
+### Fixed
+- Overlapping leave, or leave that began before the re-plan day, no longer blocks planning.
+- Changes to running tasks are applied, and changes to finished tasks are rejected with a reason.
+- Long delays no longer run past the planning horizon.
+- Overtime applies only on its dates.
+- A cancelled order's running task stops using the engineer's time.
+- The question box follows the restart or continue choice.
+- Order IDs containing `/` can be edited and deleted; blank IDs are rejected.
+- An unreachable database returns a clear error.
+
 ## [1.4.0] - 2026-12-23 — Editable Data & Simpler Web UI
 
 ### Added

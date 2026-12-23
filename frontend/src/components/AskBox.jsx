@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { api } from "../api.js";
 
-export default function AskBox({ suggestions, events = null, cutoffDay = 3 }) {
+export default function AskBox({ suggestions, context = {} }) {
   const [question, setQuestion] = useState("");
   const [reply, setReply] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -11,7 +11,7 @@ export default function AskBox({ suggestions, events = null, cutoffDay = 3 }) {
     setQuestion(text);
     setBusy(true);
     try {
-      const res = await api.ask({ question: text, events, cutoff_day: cutoffDay });
+      const res = await api.ask({ question: text, ...context });
       setReply(res.answer);
     } catch (err) {
       setReply(err.message);

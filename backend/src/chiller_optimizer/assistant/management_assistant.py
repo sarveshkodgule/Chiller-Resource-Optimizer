@@ -29,6 +29,13 @@ class AssistantResponse:
     grounded: bool = True
 
 
+QUESTION_STARTS = ("what", "when", "who", "which", "how", "where", "is ", "are ", "show", "list")
+HELP_TEXT = (
+    "I can answer questions about this plan. Try: 'What is the main bottleneck?', "
+    "'Why is ORD-103 delayed?', 'When is ORD-104 due?' or 'Who can do thermal sizing?'"
+)
+
+
 def _route_intent(question: str, orders_dataset: OrdersDataset) -> tuple[str, dict[str, Any]]:
     lower = question.lower()
     if any(k in lower for k in ("infeasib", "impossible", "no solution", "cannot solve")):
@@ -49,6 +56,8 @@ def _route_intent(question: str, orders_dataset: OrdersDataset) -> tuple[str, di
         if m_ord:
             return "explain_order_delay", {"order_id": m_ord.group(1).upper()}
         return "explain_schedule_changes", {}
+    if lower.rstrip().endswith("?") or lower.startswith(QUESTION_STARTS):
+        return "look_up_facts", {"question": question}
     return "propose_disruption_event", {"text": question}
 
 
@@ -63,6 +72,8 @@ def _format_deterministic_answer(tool_name: str, data: dict[str, Any]) -> str:
             f"(tardiness: {s['tardiness_days']}d, weighted: {s['weighted_tardiness_days']}d, "
             f"status: {data['solver_status']})."
         )
+    if tool_name == "look_up_facts":
+        return " ".join(data["facts"]) or HELP_TEXT
     if tool_name == "summarize_engineer_workload":
         rows = data.get("engineers", [])
         summary = "; ".join(
@@ -111,7 +122,7 @@ def _format_deterministic_answer(tool_name: str, data: dict[str, Any]) -> str:
         return f"Mitigation alternatives (all PENDING_APPROVAL): {items}"
     if tool_name == "propose_disruption_event":
         if data.get("approval_status") == "REJECTED_INVALID":
-            return f"Could not propose valid disruption event: {data.get('error')}"
+            return HELP_TEXT
         count = len(data.get("batch", {}).get("events", []))
         return (
             f"Proposed {count} validated event(s) (PENDING_APPROVAL, parser={data['parser_mode']}). "

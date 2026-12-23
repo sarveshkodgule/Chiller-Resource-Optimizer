@@ -178,16 +178,7 @@ class TestFastAPI(unittest.TestCase):
         approve = self.client.post(
             "/api/schedule/approve",
             json={
-                "scenario_id": p_json["scenario_id"],
-                "run_type": "baseline",
-                "status": p_json["status"],
-                "horizon_days": p_json["horizon_days"],
-                "objective_weighted_tardiness_days": p_json["objective_weighted_tardiness_days"],
-                "secondary_skill_multiplier": p_json["secondary_skill_multiplier"],
-                "tasks": p_json["tasks"],
-                "order_summaries": p_json["order_summaries"],
-                "engineers": p_json["engineers"],
-                "orders": p_json["orders"],
+                "plan_id": p_json["plan_id"],
                 "approved_by": "Plant Manager",
             },
         )

@@ -19,6 +19,11 @@ const PHASE_LABELS = {
   "2D Manufacturing Drawings": "2D",
 };
 
+function phaseLabel(taskName) {
+  const [skill, rework] = taskName.split(" (rework");
+  return rework ? "Redo" : PHASE_LABELS[skill] || skill;
+}
+
 function formatDay(value) {
   return Number.isInteger(value) ? `${value}` : `${value}`;
 }
@@ -179,7 +184,7 @@ export default function GanttChart({
                         title={`${task.order_id} — ${task.task_name}\n${eng.engineer_id} ${eng.name}\nDays ${rangeLabel} (${task.duration_days}d)\n${skillTier}`}
                       >
                         <span>{task.order_id.replace(/^ORD-/, "")}</span>
-                        <span>{PHASE_LABELS[task.task_name] || task.task_name}</span>
+                        <span>{phaseLabel(task.task_name)}</span>
                       </div>
                     );
                   })}
