@@ -33,6 +33,8 @@ def _route_intent(question: str, orders_dataset: OrdersDataset) -> tuple[str, di
     lower = question.lower()
     if any(k in lower for k in ("infeasib", "impossible", "no solution", "cannot solve")):
         return "explain_infeasibility", {}
+    if any(k in lower for k in ("bottleneck", "single point", "constraint")):
+        return "explain_bottleneck", {}
     if any(k in lower for k in ("mitigat", "recommend", "alternative", "overtime", "subcontract")):
         return "compare_mitigation_alternatives", {}
     if any(k in lower for k in ("workload", "utilization", "busy", "capacity")):
@@ -68,6 +70,19 @@ def _format_deterministic_answer(tool_name: str, data: dict[str, Any]) -> str:
             for r in rows
         )
         return f"Engineer workload ({data['solver_status']}): {summary}."
+    if tool_name == "explain_bottleneck":
+        primary = data["primary"]
+        if primary:
+            who = " and ".join(f"{r['engineer_id']} {r['name']}" for r in primary)
+            text = (
+                f"Primary bottleneck: {who}. One more engineer with the same skills would cut "
+                f"weighted tardiness from {data['weighted_tardiness_days']:g}d to "
+                f"{primary[0]['weighted_tardiness_with_extra']:g}d."
+            )
+        else:
+            text = "No engineer is a bottleneck: adding capacity would not reduce tardiness."
+        points = data.get("single_points_of_failure", [])
+        return " ".join([text, *(f"Single point of failure: {p}" for p in points)])
     if tool_name == "explain_schedule_changes":
         if not data.get("has_disruption"):
             return (

@@ -6,9 +6,16 @@ deterministic functions. No tool ever fabricates schedules, skills, or approvals
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
+from chiller_optimizer.bottleneck import (
+    compute_utilization,
+    describe_single_points,
+    find_single_point_tasks,
+    primary_bottlenecks,
+    rank_bottlenecks,
+)
 from chiller_optimizer.disruption_engine import (
     EventManager,
     MitigationRecommendationEngine,
@@ -121,22 +128,39 @@ class AssistantToolchain:
                 "bottleneck_skills": list(comparison.bottleneck_skills),
                 "engineers": [asdict(row) for row in comparison.engineer_utilization],
             }
-        makespan = max((t.end_day for t in baseline.tasks), default=1.0)
-        rows = []
-        for eng in self._engineers_ds.engineers:
-            assigned = sum(
-                t.duration_days for t in baseline.tasks if t.assigned_engineer == eng.engineer_id
-            )
-            rows.append(
-                {
-                    "engineer_id": eng.engineer_id,
-                    "name": eng.name,
-                    "assigned_days": round(assigned, 2),
-                    "available_days": round(makespan, 2),
-                    "utilization_pct": round((assigned / makespan) * 100.0, 1) if makespan > 0 else 0.0,
-                }
-            )
+        rows = [asdict(r) for r in compute_utilization(baseline.tasks, self._engineers_ds)]
         return {"solver_status": baseline.status.value, "engineers": rows}
+
+    def explain_bottleneck(self) -> dict[str, Any]:
+        """Rank engineers by how much one extra copy would cut weighted tardiness."""
+        baseline, reopt, _ = self._ensure_solved()
+        active = reopt.result if reopt is not None else baseline
+        if not active.has_solution:
+            return {"solver_status": active.status.value, "ranking": [], "primary": []}
+        config = replace(self._config, remove_idle_gaps=False)
+        orders = reopt.state.orders_dataset if reopt is not None else self._orders_ds
+        team = reopt.state.engineers_dataset if reopt is not None else self._engineers_ds
+        cancelled = reopt.state.cancelled_order_ids if reopt is not None else frozenset()
+
+        def solve_with_team(engineers_ds: EngineersDataset) -> ScheduleResult:
+            if reopt is None:
+                return solve_baseline_schedule(self._orders_ds, engineers_ds, config)
+            state = replace(reopt.state, engineers_dataset=engineers_ds)
+            return ScheduleReoptimizer().reoptimize(baseline, state, config).result
+
+        current = float(active.objective_weighted_tardiness_days or 0.0)
+        ranking = rank_bottlenecks(team, current, solve_with_team)
+        points = find_single_point_tasks(orders, team, excluded_order_ids=cancelled)
+        return {
+            "solver_status": active.status.value,
+            "has_disruption": reopt is not None,
+            "weighted_tardiness_days": current,
+            "ranking": [asdict(r) for r in ranking],
+            "primary": [asdict(r) for r in primary_bottlenecks(ranking)],
+            "single_points_of_failure": [
+                line.replace("**", "") for line in describe_single_points(points)
+            ],
+        }
 
     def propose_disruption_event(self, text: str) -> dict[str, Any]:
         try:

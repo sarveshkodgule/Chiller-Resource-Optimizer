@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -71,7 +72,12 @@ def export_schedule_csv(result: ScheduleResult, output_path: Path) -> Path:
     return output_path
 
 
-def export_schedule_metadata(result: ScheduleResult, output_path: Path) -> Path:
+def export_schedule_metadata(
+    result: ScheduleResult,
+    output_path: Path,
+    *,
+    analytics: dict[str, Any] | None = None,
+) -> Path:
     """Write solver status, objective value, and order summaries to JSON."""
     payload = {
         "scenario": result.scenario,
@@ -85,6 +91,8 @@ def export_schedule_metadata(result: ScheduleResult, output_path: Path) -> Path:
         "message": result.message,
         "order_summaries": [asdict(summary) for summary in result.order_summaries],
     }
+    if analytics is not None:
+        payload["analytics"] = analytics
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return output_path

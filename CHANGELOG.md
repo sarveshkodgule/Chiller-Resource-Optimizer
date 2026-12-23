@@ -2,6 +2,22 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [1.2.0] - 2026-12-23 — Idle-Gap Removal, Bottleneck Analysis & Published Results
+
+### Added
+- Second CP-SAT pass that keeps the optimal weighted tardiness and removes avoidable idle gaps. Scenario 1 stays at 12.5; Scenario 2 improves from 30 to 28.
+- `bottleneck.py`: utilization, order-aware single points of failure, and a what-if bottleneck ranking, used by the CLI, API, reports, assistant, and web UI.
+- PNG Gantt charts and a tracked `results/` folder.
+- Web UI: approved schedules (including disruption plans) are now shown on the Schedule tab.
+- GitHub Actions workflow for tests, both scenarios, and the frontend build.
+
+### Changed
+- Mitigations try every engineer and skill and list the most effective option first.
+- Utilization is measured over each schedule's own makespan everywhere.
+
+### Fixed
+- Reassignment advice was labelled as simulated when simulations were turned off.
+
 ## [1.1.0-fullstack] - 2026-12-21 — React + Vite Frontend, FastAPI Backend & MongoDB
 
 ### Added

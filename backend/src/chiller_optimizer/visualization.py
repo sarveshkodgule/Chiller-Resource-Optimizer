@@ -1,12 +1,16 @@
-"""Interactive Plotly Gantt chart generation for solver schedules."""
+"""Gantt charts for solver schedules: interactive HTML (Plotly) and static PNG (matplotlib)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import plotly.graph_objects as go
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.patches import Patch
 
 from chiller_optimizer.models import (
+    CANONICAL_SKILLS,
     EngineersDataset,
     LeaveWindow,
     OrdersDataset,
@@ -150,4 +154,149 @@ def export_gantt_html(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.write_html(output_path, include_plotlyjs="cdn")
+    return output_path
+
+
+_PHASE_LABELS: dict[str, str] = dict(
+    zip(CANONICAL_SKILLS, ("Thermal", "CAD", "Piping", "Elec", "2D"), strict=True)
+)
+
+
+def export_gantt_png(
+    result: ScheduleResult,
+    orders_dataset: OrdersDataset,
+    engineers_dataset: EngineersDataset,
+    output_path: Path,
+    *,
+    title: str,
+    leave_windows: tuple[LeaveWindow, ...] = (),
+    replan_boundary_day: float | None = None,
+) -> Path:
+    """Render the engineer-by-day Gantt chart to a static PNG image."""
+    if not result.has_solution:
+        raise ValueError(
+            f"Cannot render Gantt chart for non-solution status '{result.status.value}'."
+        )
+
+    colors = {
+        o.order_id: ORDER_COLORS[i % len(ORDER_COLORS)]
+        for i, o in enumerate(orders_dataset.orders)
+    }
+    completion = {s.order_id: s for s in result.order_summaries}
+    rows = {e.engineer_id: i for i, e in enumerate(engineers_dataset.engineers)}
+    last_day = int(max(t.end_day for t in result.tasks) + 0.999)
+
+    fig = Figure(figsize=(15, 6.2), dpi=130)
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot()
+
+    for task in result.tasks:
+        y = rows[task.assigned_engineer]
+        ax.barh(
+            y,
+            task.duration_days,
+            left=task.start_day,
+            height=0.62,
+            color=colors[task.order_id],
+            edgecolor="white",
+            linewidth=1.5,
+            hatch="///" if task.is_secondary_skill else None,
+        )
+        ax.text(
+            task.start_day + task.duration_days / 2,
+            y,
+            f"{task.order_id.removeprefix('ORD-')}\n{_PHASE_LABELS[task.task_name]}",
+            ha="center",
+            va="center",
+            color="white",
+            fontsize=8.5,
+            fontweight="bold",
+            bbox={"facecolor": colors[task.order_id], "edgecolor": "none", "pad": 0.8},
+        )
+
+    for leave in leave_windows:
+        if leave.engineer_id not in rows:
+            continue
+        width = leave.end_day - leave.start_day + 1
+        ax.barh(
+            rows[leave.engineer_id],
+            width,
+            left=leave.start_day - 1,
+            height=0.62,
+            color="#E2E8F0",
+            edgecolor="#475569",
+            linestyle="--",
+        )
+        ax.text(
+            leave.start_day - 1 + width / 2,
+            rows[leave.engineer_id],
+            "On leave",
+            ha="center",
+            va="center",
+            color="#334155",
+            fontsize=9,
+        )
+
+    if replan_boundary_day is not None:
+        ax.axvline(replan_boundary_day, color="#0F172A", linestyle="--", linewidth=1.5)
+        ax.text(
+            replan_boundary_day + 0.08,
+            -0.62,
+            f"Replan (Day {replan_boundary_day + 1:g} morning)",
+            fontsize=9,
+            va="center",
+        )
+
+    handles = []
+    for order in orders_dataset.orders:
+        summary = completion.get(order.order_id)
+        if summary is None:
+            continue
+        late = f"{summary.tardiness_days:g}d late" if summary.tardiness_days else "on time"
+        handles.append(
+            Patch(
+                color=colors[order.order_id],
+                label=f"{order.order_id}: due {order.due_day}, done "
+                f"{summary.completion_day:g} ({late})",
+            )
+        )
+    handles.append(
+        Patch(facecolor="#94A3B8", edgecolor="white", hatch="///", label="Secondary skill (slower)")
+    )
+    ax.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.1),
+        ncols=3,
+        frameon=False,
+        fontsize=9,
+    )
+
+    ax.set_yticks(
+        list(rows.values()),
+        [f"{e.engineer_id} {e.name}" for e in engineers_dataset.engineers],
+    )
+    ax.set_ylim(len(rows) - 0.4, -0.85)
+    ax.set_xlim(0, last_day)
+    ax.set_xticks(range(last_day + 1), [""] * (last_day + 1))
+    ax.set_xticks(
+        [d + 0.5 for d in range(last_day)],
+        [str(d + 1) for d in range(last_day)],
+        minor=True,
+    )
+    ax.tick_params(axis="x", which="minor", length=0)
+    ax.set_xlabel("Working day")
+    ax.grid(axis="x", which="major", color="#E2E8F0")
+    ax.set_axisbelow(True)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.set_title(
+        f"{title} | {result.status.value} | weighted tardiness "
+        f"{result.objective_weighted_tardiness_days:g} days",
+        loc="left",
+        fontweight="bold",
+    )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, bbox_inches="tight")
     return output_path

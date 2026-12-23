@@ -1,104 +1,135 @@
-# Chiller Engineering Resource Allocation Optimizer
+# Chiller Design Engineering: Resource Allocation Optimizer
 
-Constraint-optimization scheduling engine for a chiller design engineering department.
-Each customer order moves sequentially through five phases:
-1. Thermal Sizing
-2. 3D CAD Modeling
-3. Sheet Metal & Piping
-4. Electrical & PLC
-5. 2D Manufacturing Drawings
+Assigns five engineers to the design tasks of several chiller orders, minimizes priority-weighted lateness, and re-plans when something goes wrong. Built with Python and Google OR-Tools CP-SAT, with an optional web UI.
 
-> **AI Approach:** The planned core optimizer uses **Google OR-Tools CP-SAT** (constraint programming / operations research), not supervised machine learning or an LLM. Because task durations, skill rules, and capacities are explicitly specified, deterministic optimization is the right fit for finding conflict-free minimum-tardiness schedules.
+## Results
 
-## Current Status
+| | Scenario 1: baseline | Scenario 2: Day 3 disruption |
+|---|---:|---:|
+| Weighted tardiness | **12.5 days** | **28 days** |
+| Solver status | Optimal (proven) | Optimal (proven, given the frozen Day 1–2 work) |
+| Schedule table | [CSV](results/scenario1_schedule.csv) | [CSV](results/scenario2_schedule.csv) |
 
-**Backend Complete (Phases 0–3 & D0–D8)** — ready for PR #8 merge and frontend development.
+### Scenario 1
+![Scenario 1 Gantt chart](results/scenario1_gantt.png)
 
-- [x] Phase 0: Repository skeleton (`backend/` + `frontend/`), JSON source data (Scenario 1 + Scenario 2), typed models, strict input validation, CLI `--help` / `validate-data`, automated tests.
-- [x] Phase 1: Canonical `Skill` enum, exact `Decimal` duration rounding (`1.25x` rounded up to `0.5` day) + half-day ticks, capacity-aware eligibility resolver with reason codes, `diagnose-eligibility` CLI command, and unit tests.
-- [x] Phase 2: Google OR-Tools CP-SAT optimizer (`solve --scenario baseline`), independent CSV validator (`validate-output --scenario baseline`), Plotly Gantt HTML export, metadata JSON, and integration tests A1-11..A1-15 & A1-21.
-- [x] Phase 3: Audit cleanup fixes + Scenario 2 disruption replanning (`disruption.py`, Days 1–2 freeze, E1 leave Days 3–5, `ORD-105`, comparison CSV, management summary MD, leave/replan Gantt overlays, tests A1-16..A1-18).
-- [x] Phases D0–D8: Generalized event-driven disruption engine (`disruption_engine/`) supporting all **30 atomic event types**, fail-closed validation, immutable audit log, `ImpactAnalyzer`, `ScheduleComparator`, simulation-backed `MitigationRecommendationEngine`, and `DisruptionReportGenerator` (**108/108 automated tests passing**).
-- [ ] Frontend: Interactive web dashboard under `frontend/` (next phase).
-- [ ] Phase 4: Reporting, hardening, final documentation, and delivery.
+### Scenario 2
+Anil (E1) is on leave on Days 3–5 and the urgent order ORD-105 arrives.
 
-## Project Structure
+![Scenario 2 Gantt chart](results/scenario2_gantt.png)
+
+| Order | Weight | Due | Scenario 1 done | Scenario 2 done | Change |
+|---|---:|---:|---:|---:|---|
+| ORD-101 | 1 | 10 | 7.5 | 7.5 | None |
+| ORD-102 | 2 | 12 | 12.5 | 13 | **Slips 0.5 d** |
+| ORD-103 | 4 | 16 | 18 | 22 | **Slips 4 d** |
+| ORD-104 | 1 | 15 | 18.5 | 17 | 1.5 d earlier |
+| ORD-105 | 4 | 11 | – | 9.5 | New, on time |
+
+ORD-103 cannot meet its due date in either scenario: its tasks add up to 17 days and it is due on Day 16.
+
+## Management recommendation for Scenario 2
+
+1. **Bring in a temporary thermal engineer who can size chillers above 200 TR.** Only Anil can size ORD-103, so its thermal work waits until he returns. If the backup is available from Day 3, weighted tardiness falls from 28 to 19.
+2. **If no backup is available, use selective overtime for Rohan (E3).** Half a day extra every day also gives 19, but this is an upper bound because it assumes overtime on all his remaining tasks.
+3. **Tell the ORD-103 customer now.** Agreeing on Day 18 instead of Day 16 lowers the measured lateness to 20, although the order still finishes on Day 22.
+4. **Longer term, train a second person for large-chiller thermal sizing and for Electrical & PLC.** Electrical backup does not help this schedule, but Vikram (E5) is the only person who can do that work.
+
+The figures come from re-solving the schedule with each change. Costs are not included because no rates were given.
+
+## Bottlenecks
+
+Utilization alone is misleading: Anil is the least busy engineer, yet orders wait for him. So each engineer is tested directly by adding one identical extra person and solving again.
+
+| Engineer | Utilization S1 | Utilization S2 | Tardiness removed by one extra, S1 | S2 |
+|---|---:|---:|---:|---:|
+| E1 Anil | 32.4% | 31.6% | **5** | **9** |
+| E2 Priya | 62.2% | 54.5% | 4 | 3 |
+| E3 Rohan | 67.6% | 68.2% | **5** | 3 |
+| E4 Sneha | 45.9% | 47.7% | 0.5 | 0 |
+| E5 Vikram | 43.2% | 40.9% | 2.5 | 0 |
+
+- **Scenario 1:** Anil (thermal) and Rohan (CAD and piping) are joint bottlenecks.
+- **Scenario 2:** Anil is the clear bottleneck.
+- **Single points of failure:** Anil for thermal sizing above 200 TR, and Vikram for all electrical work.
+
+Utilization is assigned days divided by schedule length, excluding leave.
+
+## Why CP-SAT
+
+| Option | Why it was or was not chosen |
+|---|---|
+| **OR-Tools CP-SAT** (chosen) | Handles "one task at a time" and optional assignments directly, and proves the result is optimal in about a second. |
+| Greedy heuristic | Fast, but gives no proof of quality and can miss better trade-offs between orders. |
+| Genetic algorithm | Needs tuning and gives no proof; more useful for much larger problems. |
+| Machine learning / LLM | There is no historical data to learn from, and the rules are already known exactly. |
+
+This is constraint optimization, not a trained model. The optional LLM only turns text into disruption events and words the assistant's answers; it never creates the schedule.
+
+**Model**
+- Each task gets exactly one eligible engineer, and phases run in order.
+- No engineer has overlapping tasks or works during leave.
+- Time is counted in half days, because secondary-skill durations round up to 0.5 day.
+- The solver first minimizes `Σ weight × max(0, completion − due)`. A second pass keeps that value and removes avoidable idle gaps.
+
+## Assumptions
+
+- **Day numbering:** `Start_Day` and `End_Day` count elapsed days. Start 0 is the morning of Day 1, and End 4 is the end of Day 4.
+- **Work in progress on Day 3:** Tasks already started stay with the same engineer. The exception is Anil's ORD-103 task, which is interrupted by his leave and restarts from zero. If he could resume where he stopped, Scenario 2 would score 23 instead of 28.
+- Tasks are not split between engineers, and durations are fixed.
+- Rohan's thermal sizing uses the same 1.25x duration as the other secondary skills.
+
+## How to run
+
+Requires Python 3.11 or newer (tested on 3.12). From the repository root, in PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+cd backend
+pip install -e ".[dev]"
+
+python -m chiller_optimizer solve --scenario baseline --output-dir ../results
+python -m chiller_optimizer solve --scenario disruption --output-dir ../results
+
+# Re-check every rule from the CSV, separately from the solver
+python -m chiller_optimizer validate-output --scenario baseline --output-dir ../results
+python -m chiller_optimizer validate-output --scenario disruption --output-dir ../results
+
+pytest
+```
+
+To change the inputs, edit the JSON files in `backend/data/`.
+
+### Web UI (optional)
+
+Needs Node.js. MongoDB is needed only to save orders, approvals, and history.
+
+```powershell
+cd frontend; npm install; cd ..
+.\start-dev.ps1
+```
+
+Open http://localhost:5173. To enable the LLM features, set `GROQ_API_KEY` or `GEMINI_API_KEY` in `backend/.env`; without a key, built-in rules are used.
+
+## Project structure
 
 ```text
-.
-├── backend/
-│   ├── data/
-│   │   ├── orders.json                # Scenario 1 baseline orders (ORD-101..ORD-104)
-│   │   ├── engineers.json             # Engineering team skills & capacity limits (E1..E5)
-│   │   └── scenario2_disruption.json  # Scenario 2 disruption (E1 leave Days 3–5, ORD-105)
-│   ├── outputs/                       # Generated schedules/charts (ignored by Git)
-│   ├── src/chiller_optimizer/
-│   │   ├── __init__.py
-│   │   ├── __main__.py                # Supports `python -m chiller_optimizer`
-│   │   ├── models.py                  # Typed dataclasses, Skill, ReasonCode & SolverStatus
-│   │   ├── data_loader.py             # Strict JSON loading and schema validation
-│   │   ├── duration.py                # Primary/secondary rounding & half-day ticks
-│   │   ├── eligibility.py             # Skill/capacity eligibility resolver
-│   │   ├── scheduler.py               # CP-SAT optimizer (auto-horizon, leave & freeze)
-│   │   ├── disruption.py              # Freeze, replan, comparison & management summary
-│   │   ├── export.py                  # CSV/JSON export & independent schedule validator
-│   │   ├── visualization.py           # Plotly HTML Gantt chart generator
-│   │   └── cli.py                     # CLI (`validate-data`, `diagnose-eligibility`, `solve`, `validate-output`)
-│   ├── tests/
-│   │   ├── unit/                      # Phase 0, Phase 1 & dynamic-data unit tests
-│   │   └── integration/               # Phase 2 & Phase 3 solver/disruption tests
-│   ├── pyproject.toml
-│   └── README.md
-├── frontend/
-│   └── README.md                      # Placeholder for future web UI / Gantt dashboard
-├── CHANGELOG.md
-├── README.md
-├── .editorconfig
-└── .gitignore
+backend/
+  data/                    Input orders, engineers, and disruption
+  src/chiller_optimizer/
+    data_loader.py         Loads and validates JSON
+    eligibility.py         Skill and TR-limit rules
+    duration.py            1.25x rounding and half-day units
+    scheduler.py           CP-SAT model
+    disruption.py          Freeze, re-plan, and compare
+    bottleneck.py          Utilization and what-if bottleneck ranking
+    visualization.py       Gantt charts (HTML and PNG)
+    export.py              CSV export and independent validator
+    disruption_engine/     General disruption events and mitigations
+    assistant/             Question answering based on solver results
+    api.py, db.py          Web API and MongoDB storage
+  tests/                   Unit and integration tests
+frontend/                  React web UI
+results/                   Generated schedules, charts, and management summary
 ```
-
-## Quick Start (Phase 0)
-
-This repository uses a Python **3.12.0** virtual environment (`.venv`) at the repo root. From the repository root (PowerShell):
-
-```powershell
-# Activate the Python 3.12 virtual environment
-.\.venv\Scripts\Activate.ps1
-
-# Run CLI commands inside backend/
-Push-Location backend
-$env:PYTHONPATH = "src"
-python -m chiller_optimizer --help
-python -m chiller_optimizer validate-data
-
-# Run Phase 0 unit tests
-python -m unittest discover -s tests -v
-Pop-Location
-```
-
-When dev/optimizer extras are installed into `.venv`:
-
-```powershell
-Push-Location backend
-python -m chiller_optimizer --help
-python -m chiller_optimizer validate-data
-pytest -q
-ruff check .
-ruff format --check .
-Pop-Location
-```
-
-## Input Data Notes
-
-- `backend/data/orders.json`: Scenario 1 orders (`ORD-101` to `ORD-104`), starting Day 1, sequential task durations in working days (0.5-day increments).
-- `backend/data/engineers.json`: Engineers `E1` to `E5`, primary/secondary skills, secondary skill multiplier (`1.25`), and capacity restrictions (`E3` Rohan restricted to `<= 200 TR` for `Thermal Sizing`).
-- `backend/data/scenario2_disruption.json`: Scenario 2 disruption inputs starting Day 3 (`E1` emergency leave Days 3–5, freeze completed work through Day 2, and added order `ORD-105`).
-
-## Git & GitHub Workflow
-
-- Remote `origin`: `https://github.com/sarveshkodgule/Chiller-Resource-Optimizer.git`
-- Never commit or push directly to `main`.
-- Use branches named `ai/<type>/<task-id>-<short-description>`.
-- Use Conventional Commits with `Task: <id>` in the commit body.
-- Open PRs as drafts for human review; never self-merge or weaken tests.
-- Never commit secrets or local environment files.

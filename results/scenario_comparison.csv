@@ -1,0 +1,6 @@
+Order_ID,Chiller_Type,Priority_Weight,Due_Day,Baseline_Completion_Day,Disruption_Completion_Day,Slippage_Days,Baseline_Tardiness_Days,Disruption_Tardiness_Days,Status
+ORD-101,50 TR Air-Cooled,1,10,7.5,7.5,0.0,0.0,0.0,UNCHANGED
+ORD-102,200 TR Water-Cooled Screw,2,12,12.5,13.0,0.5,0.5,1.0,SLIPPED
+ORD-103,500 TR Centrifugal,4,16,18.0,22.0,4.0,2.0,6.0,SLIPPED
+ORD-104,100 TR Brine Process,1,15,18.5,17.0,-1.5,3.5,2.0,IMPROVED
+ORD-105,80 TR Process Chiller,4,11,,9.5,,,0.0,NEW_ORDER

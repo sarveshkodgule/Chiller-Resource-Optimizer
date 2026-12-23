@@ -1,0 +1,174 @@
+{
+  "scenario": "baseline",
+  "status": "OPTIMAL",
+  "horizon_days": 57,
+  "time_limit_seconds": 30.0,
+  "random_seed": 42,
+  "wall_time_seconds": 0.6234,
+  "objective_weighted_tardiness_ticks": 25,
+  "objective_weighted_tardiness_days": 12.5,
+  "message": "Schedule solved successfully.",
+  "order_summaries": [
+    {
+      "order_id": "ORD-101",
+      "chiller_type": "50 TR Air-Cooled",
+      "priority_weight": 1,
+      "due_day": 10,
+      "completion_day": 7.5,
+      "tardiness_days": 0.0,
+      "weighted_tardiness_days": 0.0
+    },
+    {
+      "order_id": "ORD-102",
+      "chiller_type": "200 TR Water-Cooled Screw",
+      "priority_weight": 2,
+      "due_day": 12,
+      "completion_day": 12.5,
+      "tardiness_days": 0.5,
+      "weighted_tardiness_days": 1.0
+    },
+    {
+      "order_id": "ORD-103",
+      "chiller_type": "500 TR Centrifugal",
+      "priority_weight": 4,
+      "due_day": 16,
+      "completion_day": 18.0,
+      "tardiness_days": 2.0,
+      "weighted_tardiness_days": 8.0
+    },
+    {
+      "order_id": "ORD-104",
+      "chiller_type": "100 TR Brine Process",
+      "priority_weight": 1,
+      "due_day": 15,
+      "completion_day": 18.5,
+      "tardiness_days": 3.5,
+      "weighted_tardiness_days": 3.5
+    }
+  ],
+  "analytics": {
+    "engineer_utilization": [
+      {
+        "engineer_id": "E1",
+        "name": "Anil",
+        "assigned_days": 6.0,
+        "available_days": 18.5,
+        "utilization_pct": 32.4
+      },
+      {
+        "engineer_id": "E2",
+        "name": "Priya",
+        "assigned_days": 11.5,
+        "available_days": 18.5,
+        "utilization_pct": 62.2
+      },
+      {
+        "engineer_id": "E3",
+        "name": "Rohan",
+        "assigned_days": 12.5,
+        "available_days": 18.5,
+        "utilization_pct": 67.6
+      },
+      {
+        "engineer_id": "E4",
+        "name": "Sneha",
+        "assigned_days": 8.5,
+        "available_days": 18.5,
+        "utilization_pct": 45.9
+      },
+      {
+        "engineer_id": "E5",
+        "name": "Vikram",
+        "assigned_days": 8.0,
+        "available_days": 18.5,
+        "utilization_pct": 43.2
+      }
+    ],
+    "bottleneck_ranking": [
+      {
+        "engineer_id": "E1",
+        "name": "Anil",
+        "primary_skills": [
+          "Thermal Sizing"
+        ],
+        "weighted_tardiness_with_extra": 7.5,
+        "improvement_days": 5.0
+      },
+      {
+        "engineer_id": "E3",
+        "name": "Rohan",
+        "primary_skills": [
+          "3D CAD Modeling",
+          "Sheet Metal & Piping"
+        ],
+        "weighted_tardiness_with_extra": 7.5,
+        "improvement_days": 5.0
+      },
+      {
+        "engineer_id": "E2",
+        "name": "Priya",
+        "primary_skills": [
+          "3D CAD Modeling",
+          "Sheet Metal & Piping"
+        ],
+        "weighted_tardiness_with_extra": 8.5,
+        "improvement_days": 4.0
+      },
+      {
+        "engineer_id": "E5",
+        "name": "Vikram",
+        "primary_skills": [
+          "Electrical & PLC"
+        ],
+        "weighted_tardiness_with_extra": 10.0,
+        "improvement_days": 2.5
+      },
+      {
+        "engineer_id": "E4",
+        "name": "Sneha",
+        "primary_skills": [
+          "2D Manufacturing Drawings"
+        ],
+        "weighted_tardiness_with_extra": 12.0,
+        "improvement_days": 0.5
+      }
+    ],
+    "single_point_of_failure_tasks": [
+      {
+        "order_id": "ORD-101",
+        "capacity_tr": 50,
+        "skill": "Electrical & PLC",
+        "only_engineer_id": "E5",
+        "only_engineer_name": "Vikram"
+      },
+      {
+        "order_id": "ORD-102",
+        "capacity_tr": 200,
+        "skill": "Electrical & PLC",
+        "only_engineer_id": "E5",
+        "only_engineer_name": "Vikram"
+      },
+      {
+        "order_id": "ORD-103",
+        "capacity_tr": 500,
+        "skill": "Thermal Sizing",
+        "only_engineer_id": "E1",
+        "only_engineer_name": "Anil"
+      },
+      {
+        "order_id": "ORD-103",
+        "capacity_tr": 500,
+        "skill": "Electrical & PLC",
+        "only_engineer_id": "E5",
+        "only_engineer_name": "Vikram"
+      },
+      {
+        "order_id": "ORD-104",
+        "capacity_tr": 100,
+        "skill": "Electrical & PLC",
+        "only_engineer_id": "E5",
+        "only_engineer_name": "Vikram"
+      }
+    ]
+  }
+}

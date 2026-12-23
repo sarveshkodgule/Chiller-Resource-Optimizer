@@ -1,0 +1,21 @@
+Order_ID,Task_Name,Assigned_Engineer,Start_Day,End_Day,Duration_Days,Is_Secondary_Skill
+ORD-101,Thermal Sizing,E1,0.0,1.0,1.0,False
+ORD-101,3D CAD Modeling,E2,1.0,3.0,2.0,False
+ORD-101,Sheet Metal & Piping,E4,3.0,5.5,2.5,True
+ORD-101,Electrical & PLC,E5,5.5,6.5,1.0,False
+ORD-101,2D Manufacturing Drawings,E4,6.5,7.5,1.0,False
+ORD-102,Thermal Sizing,E3,0.0,2.5,2.5,True
+ORD-102,3D CAD Modeling,E3,2.5,5.5,3.0,False
+ORD-102,Sheet Metal & Piping,E3,5.5,8.5,3.0,False
+ORD-102,Electrical & PLC,E5,8.5,10.5,2.0,False
+ORD-102,2D Manufacturing Drawings,E4,10.5,12.5,2.0,False
+ORD-103,Thermal Sizing,E1,1.0,4.0,3.0,False
+ORD-103,3D CAD Modeling,E2,4.0,8.0,4.0,False
+ORD-103,Sheet Metal & Piping,E2,8.0,12.0,4.0,False
+ORD-103,Electrical & PLC,E5,12.0,15.0,3.0,False
+ORD-103,2D Manufacturing Drawings,E4,15.0,18.0,3.0,False
+ORD-104,Thermal Sizing,E1,4.0,6.0,2.0,False
+ORD-104,3D CAD Modeling,E3,8.5,10.5,2.0,False
+ORD-104,Sheet Metal & Piping,E3,10.5,12.5,2.0,False
+ORD-104,Electrical & PLC,E5,15.0,17.0,2.0,False
+ORD-104,2D Manufacturing Drawings,E2,17.0,18.5,1.5,True

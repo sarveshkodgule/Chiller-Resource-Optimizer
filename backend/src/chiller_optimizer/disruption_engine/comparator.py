@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from chiller_optimizer.bottleneck import (
+    SinglePointTask,
+    compute_utilization,
+    find_single_point_tasks,
+)
 from chiller_optimizer.disruption import OrderComparison, compare_schedules
 from chiller_optimizer.disruption_engine.reoptimizer import ReoptimizationResult
 from chiller_optimizer.models import CANONICAL_SKILLS, ScheduleResult
@@ -11,12 +16,13 @@ from chiller_optimizer.models import CANONICAL_SKILLS, ScheduleResult
 
 @dataclass(frozen=True)
 class EngineerUtilizationRow:
-    """Utilization comparison for one engineer excluding leave windows."""
+    """Utilization before vs. after; each side uses its own schedule makespan."""
 
     engineer_id: str
     name: str
     baseline_assigned_days: float
     disruption_assigned_days: float
+    baseline_available_days: float
     available_days: float
     utilization_before_pct: float
     utilization_after_pct: float
@@ -39,6 +45,7 @@ class ComparisonReport:
     unassigned_tasks: tuple[tuple[str, str], ...]
     infeasible_tasks: tuple[tuple[str, str], ...]
     solver_status: str
+    single_point_tasks: tuple[SinglePointTask, ...] = ()
 
 
 class ScheduleComparator:
@@ -66,50 +73,37 @@ class ScheduleComparator:
         unchanged = sum(1 for c in comparisons if c.status == "UNCHANGED")
         new_count = sum(1 for c in comparisons if c.status == "NEW_ORDER")
 
-        # Utilization window: actual makespan of the schedule (at least 1 day).
-        base_makespan = max((t.end_day for t in baseline_result.tasks), default=1.0)
-        disr_makespan = max((t.end_day for t in d_res.tasks), default=base_makespan)
-        horizon_window = max(base_makespan, disr_makespan, 1.0)
-
-        base_assigned: dict[str, float] = {}
-        for task in baseline_result.tasks:
-            base_assigned[task.assigned_engineer] = (
-                base_assigned.get(task.assigned_engineer, 0.0) + task.duration_days
+        # Each schedule is measured over its own makespan so that the baseline
+        # percentages match the ones reported for Scenario 1.
+        before = {
+            row.engineer_id: row
+            for row in compute_utilization(baseline_result.tasks, state.engineers_dataset)
+        }
+        after = compute_utilization(
+            d_res.tasks, state.engineers_dataset, state.leave_windows
+        )
+        util_rows = [
+            EngineerUtilizationRow(
+                engineer_id=row.engineer_id,
+                name=row.name,
+                baseline_assigned_days=before[row.engineer_id].assigned_days,
+                disruption_assigned_days=row.assigned_days,
+                baseline_available_days=before[row.engineer_id].available_days,
+                available_days=row.available_days,
+                utilization_before_pct=before[row.engineer_id].utilization_pct,
+                utilization_after_pct=row.utilization_pct,
             )
+            for row in after
+        ]
 
-        disr_assigned: dict[str, float] = {}
-        for task in d_res.tasks:
-            disr_assigned[task.assigned_engineer] = (
-                disr_assigned.get(task.assigned_engineer, 0.0) + task.duration_days
-            )
-
-        leave_days_by_eng: dict[str, float] = {}
-        for lw in state.leave_windows:
-            leave_days_by_eng[lw.engineer_id] = (
-                leave_days_by_eng.get(lw.engineer_id, 0.0)
-                + float(lw.end_day - lw.start_day + 1)
-            )
-
-        util_rows: list[EngineerUtilizationRow] = []
-        for eng in state.engineers_dataset.engineers:
-            b_days = base_assigned.get(eng.engineer_id, 0.0)
-            d_days = disr_assigned.get(eng.engineer_id, 0.0)
-            avail_days = max(0.0, horizon_window - leave_days_by_eng.get(eng.engineer_id, 0.0))
-            u_before = (b_days / horizon_window) * 100.0 if horizon_window > 0 else 0.0
-            u_after = (d_days / avail_days) * 100.0 if avail_days > 0 else 0.0
-            util_rows.append(
-                EngineerUtilizationRow(
-                    engineer_id=eng.engineer_id,
-                    name=eng.name,
-                    baseline_assigned_days=round(b_days, 2),
-                    disruption_assigned_days=round(d_days, 2),
-                    available_days=round(avail_days, 2),
-                    utilization_before_pct=round(u_before, 1),
-                    utilization_after_pct=round(u_after, 1),
-                )
-            )
-
-        # Structural bottleneck skills (<=1 qualified engineer).
+        # Structural bottleneck skills: <=1 qualified engineer overall, or only one
+        # engineer eligible for a specific order (e.g. thermal sizing above 200 TR).
+        single_points = find_single_point_tasks(
+            state.orders_dataset,
+            state.engineers_dataset,
+            excluded_order_ids=state.cancelled_order_ids,
+        )
+        single_point_skills = {p.skill for p in single_points}
         all_skills = sorted(
             {
                 s
@@ -120,7 +114,8 @@ class ScheduleComparator:
         bottlenecks = tuple(
             skill
             for skill in all_skills
-            if sum(
+            if skill in single_point_skills
+            or sum(
                 1
                 for eng in state.engineers_dataset.engineers
                 if skill in eng.primary_skills or skill in eng.secondary_skills
@@ -153,4 +148,5 @@ class ScheduleComparator:
             unassigned_tasks=unassigned,
             infeasible_tasks=infeasible_tasks,
             solver_status=d_res.status.value,
+            single_point_tasks=single_points,
         )
