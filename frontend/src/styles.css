@@ -213,6 +213,11 @@ details.card > summary {
   color: #991b1b;
 }
 
+.banner-warn {
+  background: #fffbeb;
+  color: #92400e;
+}
+
 .banner-ok {
   background: #ecfdf5;
   color: #166534;
@@ -330,6 +335,19 @@ select {
 
 .day-field input {
   width: 72px;
+}
+
+.approve-form {
+  display: flex;
+  gap: 8px;
+}
+
+.approve-form input {
+  width: 150px;
+}
+
+.start-from {
+  margin-bottom: 12px;
 }
 
 .checkbox-row {

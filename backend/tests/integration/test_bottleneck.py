@@ -65,7 +65,7 @@ class TestBottleneckAnalysis(unittest.TestCase):
         self.assertEqual(thermal_103(self.plan).duration_days, 3.0)
         self.assertEqual(thermal_103(resumed).duration_days, 2.0)
 
-        credit = credited_progress_ticks(resumed.freeze_partition, 4)
+        credit = credited_progress_ticks(resumed.freeze_partition)
         self.assertEqual(credit, {("ORD-103", "Thermal Sizing", "E1"): 2})
         with tempfile.TemporaryDirectory() as tmp:
             csv_path = export_schedule_csv(resumed.result, Path(tmp) / "resume.csv")

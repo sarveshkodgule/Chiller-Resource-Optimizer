@@ -63,9 +63,9 @@ export default function App() {
     setTab(id);
   };
 
-  const approve = (candidate) =>
+  const approve = (candidate, name) =>
     run(async () => {
-      const res = await api.approve({ ...candidate, approved_by: "Manager" });
+      const res = await api.approve({ plan_id: candidate.plan_id, approved_by: name });
       setActive(res.active);
       setNotice(`Plan approved as version ${res.active.version}.`);
       return true;
@@ -127,10 +127,11 @@ export default function App() {
       {data && tab === "disruption" && (
         <DisruptionView
           {...data}
+          active={active}
           busy={busy}
           run={run}
-          onApprove={async (result) => {
-            if (await approve(result)) {
+          onApprove={async (result, name) => {
+            if (await approve(result, name)) {
               setStartOnApproved(true);
               setTab("plan");
             }

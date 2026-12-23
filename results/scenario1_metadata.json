@@ -4,7 +4,7 @@
   "horizon_days": 57,
   "time_limit_seconds": 30.0,
   "random_seed": 42,
-  "wall_time_seconds": 0.6234,
+  "wall_time_seconds": 0.5789,
   "objective_weighted_tardiness_ticks": 25,
   "objective_weighted_tardiness_days": 12.5,
   "message": "Schedule solved successfully.",
@@ -82,6 +82,33 @@
         "assigned_days": 8.0,
         "available_days": 18.5,
         "utilization_pct": 43.2
+      }
+    ],
+    "waiting": [
+      {
+        "skill": "Thermal Sizing",
+        "waiting_days": 5.0,
+        "waiting_orders": 2
+      },
+      {
+        "skill": "3D CAD Modeling",
+        "waiting_days": 2.5,
+        "waiting_orders": 1
+      },
+      {
+        "skill": "Electrical & PLC",
+        "waiting_days": 2.5,
+        "waiting_orders": 1
+      },
+      {
+        "skill": "Sheet Metal & Piping",
+        "waiting_days": 0.0,
+        "waiting_orders": 0
+      },
+      {
+        "skill": "2D Manufacturing Drawings",
+        "waiting_days": 0.0,
+        "waiting_orders": 0
       }
     ],
     "bottleneck_ranking": [

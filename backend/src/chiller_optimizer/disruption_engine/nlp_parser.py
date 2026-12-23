@@ -59,7 +59,7 @@ def _match_order_id(text: str, orders_dataset: OrdersDataset) -> str | None:
     return None
 
 
-def _match_skill(text: str) -> str | None:
+def match_skill(text: str) -> str | None:
     """Match a canonical skill name or unambiguous keyword alias."""
     lower = text.lower()
     for skill in CANONICAL_SKILLS:
@@ -94,6 +94,12 @@ def _extract_day_range(clause: str) -> tuple[int, int] | None:
         day = int(m_single.group(1))
         return day, day
     return None
+
+
+LEAVE_WORDS = (
+    "leave", "absent", "sick", "unavailable", "vacation", "not available", "off work", "away",
+)
+PRIORITY_WORDS = (("critical", 4), ("urgent", 4), ("vip", 4), ("high", 2), ("medium", 1))
 
 
 def _parse_clause_deterministic(
@@ -131,7 +137,7 @@ def _parse_clause_deterministic(
             }
 
     # 3. Engineer leave / unavailable
-    if any(k in lower for k in ("leave", "absent", "sick", "unavailable", "vacation")):
+    if any(k in lower for k in LEAVE_WORDS):
         eng_ids = _match_engineer_ids(clause, engineers_dataset)
         day_range = _extract_day_range(clause)
         if eng_ids and day_range:
@@ -164,7 +170,7 @@ def _parse_clause_deterministic(
     # 5. Rework task added
     if "rework" in lower:
         order_id = _match_order_id(clause, orders_dataset)
-        skill = _match_skill(clause)
+        skill = match_skill(clause)
         m_dur = re.search(r"(\d+(?:\.\d+)?)\s*(?:d|day|days)\b", clause, re.IGNORECASE)
         if order_id and skill and m_dur:
             return {
@@ -178,7 +184,7 @@ def _parse_clause_deterministic(
     # 6. Task blocked
     if "block" in lower:
         order_id = _match_order_id(clause, orders_dataset)
-        skill = _match_skill(clause)
+        skill = match_skill(clause)
         m_until = re.search(r"\buntil\s+(?:day\s*)?(\d+)\b", clause, re.IGNORECASE)
         if order_id and skill and m_until:
             return {
@@ -192,7 +198,7 @@ def _parse_clause_deterministic(
     # 7. Task duration increased / decreased
     if any(k in lower for k in ("increase", "extend", "delay", "decrease", "reduce", "shorten")):
         order_id = _match_order_id(clause, orders_dataset)
-        skill = _match_skill(clause)
+        skill = match_skill(clause)
         m_delta = re.search(r"\bby\s+(\d+(?:\.\d+)?)\s*(?:d|day|days)\b", clause, re.IGNORECASE)
         if order_id and skill and m_delta:
             is_dec = any(k in lower for k in ("decrease", "reduce", "shorten"))
@@ -231,6 +237,16 @@ def _parse_clause_deterministic(
                 "priority_weight": int(m_weight.group(1)),
                 "reason": clause.strip(),
             }
+    named_weight = next(
+        (w for word, w in PRIORITY_WORDS if re.search(rf"\b{word}\b", lower)), None
+    )
+    if named_weight and _match_order_id(clause, orders_dataset):
+        return {
+            "event_type": EventType.ORDER_PRIORITY_CHANGED.value,
+            "order_id": _match_order_id(clause, orders_dataset),
+            "priority_weight": named_weight,
+            "reason": clause.strip(),
+        }
 
     # 10. New order
     m_new_ord = re.search(r"\b([A-Za-z]+-\d+)\b", clause)
@@ -450,7 +466,10 @@ def parse_disruption_text(
                 "parsed using deterministic rule-based parser. "
                 "Review the generated JSON before running CP-SAT."
             )
-        clauses = re.split(r"(?:\band\b|;|,|\n|(?<!\d)\.(?!\d))", cleaned, flags=re.IGNORECASE)
+        # "Today" is the morning of the replan day.
+        dated = re.sub(r"\btoday\b", f"Day {cutoff_day}", cleaned, flags=re.IGNORECASE)
+        dated = re.sub(r"\btomorrow\b", f"Day {cutoff_day + 1}", dated, flags=re.IGNORECASE)
+        clauses = re.split(r"(?:\band\b|;|,|\n|(?<!\d)\.(?!\d))", dated, flags=re.IGNORECASE)
         # Re-join simple multi-engineer leave phrases like "E1 and E5 on leave Days 4-5".
         if len(clauses) >= 2 and re.fullmatch(r"\s*(?:E\d+|[A-Za-z]+)\s*", clauses[0]):
             merged = f"{clauses[0]} and {clauses[1]}"
@@ -461,6 +480,13 @@ def parse_disruption_text(
             event = _parse_clause_deterministic(clause, orders_dataset, engineers_dataset)
             if event is not None:
                 events.append(event)
+
+        for event in events:
+            if event["event_type"] == EventType.NEW_ORDER.value:
+                warnings.append(
+                    f"No task times were given for {event['order_id']}, so 1 day per step is "
+                    "assumed. Use the form to enter the real times."
+                )
 
         if not events:
             raise EventValidationError(

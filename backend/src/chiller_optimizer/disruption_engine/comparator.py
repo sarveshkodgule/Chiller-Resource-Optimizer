@@ -80,7 +80,9 @@ class ScheduleComparator:
             for row in compute_utilization(baseline_result.tasks, state.engineers_dataset)
         }
         after = compute_utilization(
-            d_res.tasks, state.engineers_dataset, state.leave_windows
+            (*d_res.tasks, *reopt.freeze_partition.interrupted),
+            state.engineers_dataset,
+            state.leave_windows,
         )
         util_rows = [
             EngineerUtilizationRow(

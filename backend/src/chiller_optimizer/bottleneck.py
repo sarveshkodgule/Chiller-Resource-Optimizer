@@ -9,19 +9,21 @@ recorded. The engineer whose extra copy helps most is the primary bottleneck.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 from chiller_optimizer.eligibility import get_eligible_engineers
 from chiller_optimizer.models import (
     CANONICAL_SKILLS,
+    TICKS_PER_DAY,
     Engineer,
     EngineersDataset,
     LeaveWindow,
     OrdersDataset,
     ScheduledTask,
     ScheduleResult,
+    leave_tick_ranges,
 )
 
 WHAT_IF_THREADS = 4
@@ -62,12 +64,25 @@ class SinglePointTask:
     only_engineer_name: str
 
 
+@dataclass(frozen=True)
+class WaitingRow:
+    """How long orders queued for one step."""
+
+    skill: str
+    waiting_days: float
+    waiting_orders: int
+
+
 def compute_utilization(
     tasks: Iterable[ScheduledTask],
     engineers_dataset: EngineersDataset,
     leave_windows: tuple[LeaveWindow, ...] = (),
 ) -> tuple[UtilizationRow, ...]:
-    """Return utilization = assigned days / (makespan - leave days inside it)."""
+    """Return utilization = assigned days / (makespan - leave days inside it).
+
+    Include the worked part of interrupted tasks in ``tasks``: that time was spent
+    even if the work has to be done again.
+    """
     task_list = list(tasks)
     makespan = max((t.end_day for t in task_list), default=0.0)
     rows: list[UtilizationRow] = []
@@ -76,9 +91,8 @@ def compute_utilization(
             t.duration_days for t in task_list if t.assigned_engineer == eng.engineer_id
         )
         leave = sum(
-            max(0.0, min(float(lw.end_day), makespan) - (lw.start_day - 1))
-            for lw in leave_windows
-            if lw.engineer_id == eng.engineer_id
+            max(0.0, min(end / TICKS_PER_DAY, makespan) - start / TICKS_PER_DAY)
+            for start, end in leave_tick_ranges(leave_windows, eng.engineer_id)
         )
         available = max(0.0, makespan - leave)
         rows.append(
@@ -91,6 +105,38 @@ def compute_utilization(
             )
         )
     return tuple(rows)
+
+
+def compute_waiting(
+    tasks: Iterable[ScheduledTask],
+    *,
+    release_day_by_order: Mapping[str, float] | None = None,
+    interrupted: Iterable[ScheduledTask] = (),
+) -> tuple[WaitingRow, ...]:
+    """Days that orders waited before each step, although the previous step was done.
+
+    ``release_day_by_order`` gives the arrival of orders that were not there on Day 1.
+    """
+    worked: dict[tuple[str, str], float] = {}
+    for part in interrupted:
+        key = (part.order_id, part.task_name)
+        worked[key] = worked.get(key, 0.0) + part.duration_days
+
+    ready = dict(release_day_by_order or {})
+    waits: dict[str, list[float]] = {skill: [] for skill in CANONICAL_SKILLS}
+    for task in sorted(tasks, key=lambda t: (t.start_tick, t.end_tick)):
+        wait = (
+            task.start_day
+            - ready.get(task.order_id, 0.0)
+            - worked.get((task.order_id, task.task_name), 0.0)
+        )
+        waits[task.task_name.split(" (rework")[0]].append(max(0.0, wait))
+        ready[task.order_id] = max(ready.get(task.order_id, 0.0), task.end_day)
+    rows = [
+        WaitingRow(skill, round(sum(days), 2), sum(1 for d in days if d > 0))
+        for skill, days in waits.items()
+    ]
+    return tuple(sorted(rows, key=lambda r: -r.waiting_days))
 
 
 def find_single_point_tasks(

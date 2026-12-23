@@ -4,7 +4,7 @@
   "horizon_days": 70,
   "time_limit_seconds": 30.0,
   "random_seed": 42,
-  "wall_time_seconds": 0.2988,
+  "wall_time_seconds": 0.4979,
   "objective_weighted_tardiness_ticks": 56,
   "objective_weighted_tardiness_days": 28.0,
   "message": "Schedule solved successfully.",
@@ -50,7 +50,7 @@
       "chiller_type": "80 TR Process Chiller",
       "priority_weight": 4,
       "due_day": 11,
-      "completion_day": 9.5,
+      "completion_day": 9.0,
       "tardiness_days": 0.0,
       "weighted_tardiness_days": 0.0
     }
@@ -60,9 +60,9 @@
       {
         "engineer_id": "E1",
         "name": "Anil",
-        "assigned_days": 6.0,
+        "assigned_days": 7.0,
         "available_days": 19.0,
-        "utilization_pct": 31.6
+        "utilization_pct": 36.8
       },
       {
         "engineer_id": "E2",
@@ -91,6 +91,33 @@
         "assigned_days": 9.0,
         "available_days": 22.0,
         "utilization_pct": 40.9
+      }
+    ],
+    "waiting": [
+      {
+        "skill": "Thermal Sizing",
+        "waiting_days": 12.5,
+        "waiting_orders": 3
+      },
+      {
+        "skill": "3D CAD Modeling",
+        "waiting_days": 0.5,
+        "waiting_orders": 1
+      },
+      {
+        "skill": "Sheet Metal & Piping",
+        "waiting_days": 0.0,
+        "waiting_orders": 0
+      },
+      {
+        "skill": "Electrical & PLC",
+        "waiting_days": 0.0,
+        "waiting_orders": 0
+      },
+      {
+        "skill": "2D Manufacturing Drawings",
+        "waiting_days": 0.0,
+        "waiting_orders": 0
       }
     ],
     "bottleneck_ranking": [

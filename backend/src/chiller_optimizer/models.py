@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -85,6 +86,26 @@ class LeaveWindow:
     start_day: int
     end_day: int
     reason: str = ""
+
+
+def leave_tick_ranges(
+    leave_windows: Iterable[LeaveWindow], engineer_id: str, *, from_tick: int = 0
+) -> list[tuple[int, int]]:
+    """One engineer's leave as merged ``[start, end)`` ticks, ignoring time before ``from_tick``."""
+    ranges = sorted(
+        (max(from_tick, (lw.start_day - 1) * TICKS_PER_DAY), lw.end_day * TICKS_PER_DAY)
+        for lw in leave_windows
+        if lw.engineer_id == engineer_id
+    )
+    merged: list[tuple[int, int]] = []
+    for start, end in ranges:
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 @dataclass(frozen=True)

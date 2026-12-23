@@ -13,7 +13,9 @@ from chiller_optimizer import __version__
 from chiller_optimizer.bottleneck import (
     BottleneckRow,
     UtilizationRow,
+    WaitingRow,
     compute_utilization,
+    compute_waiting,
     describe_single_points,
     find_single_point_tasks,
     primary_bottlenecks,
@@ -38,7 +40,6 @@ from chiller_optimizer.disruption import (
     export_comparison_csv,
     credited_progress_ticks,
     export_management_summary_md,
-    interrupted_segments,
     partition_baseline_tasks,
     solve_disruption_schedule,
 )
@@ -48,7 +49,12 @@ from chiller_optimizer.export import (
     export_schedule_metadata,
     validate_schedule_csv,
 )
-from chiller_optimizer.models import CANONICAL_SKILLS, TICKS_PER_DAY, DataValidationError
+from chiller_optimizer.models import (
+    CANONICAL_SKILLS,
+    TICKS_PER_DAY,
+    DataValidationError,
+    ScheduleResult,
+)
 from chiller_optimizer.scheduler import (
     DEFAULT_RANDOM_SEED,
     DEFAULT_TIME_LIMIT_SECONDS,
@@ -168,6 +174,7 @@ def _handle_diagnose_eligibility(args: argparse.Namespace) -> int:
 
 def _print_analytics(
     utilization: tuple[UtilizationRow, ...],
+    waiting: tuple[WaitingRow, ...],
     ranking: tuple[BottleneckRow, ...],
     single_point_lines: list[str],
 ) -> None:
@@ -177,6 +184,9 @@ def _print_analytics(
             f"  {row.engineer_id} {row.name:<7} | {row.assigned_days:g}d of "
             f"{row.available_days:g}d | {row.utilization_pct:.1f}%"
         )
+    print("Waiting time before each step:")
+    for wait in waiting:
+        print(f"  {wait.skill:<26} | {wait.waiting_days:g}d | orders waiting: {wait.waiting_orders}")
     print("Bottleneck ranking (effect of one extra engineer):")
     for row in ranking:
         print(
@@ -187,6 +197,63 @@ def _print_analytics(
     print(f"Primary bottleneck: {top or 'none'}")
     for line in single_point_lines:
         print(f"Single point of failure: {line.replace('**', '')}")
+
+
+def _usage_table_lines(
+    utilization: tuple[UtilizationRow, ...], waiting: tuple[WaitingRow, ...]
+) -> list[str]:
+    return [
+        "## Engineer Utilization",
+        "Assigned days divided by the schedule length, without leave days. Work lost to an "
+        "interruption counts as assigned.",
+        "",
+        "| Engineer | Assigned | Available | Utilization |",
+        "|---|---:|---:|---:|",
+        *(
+            f"| {r.engineer_id} ({r.name}) | {r.assigned_days:g}d | {r.available_days:g}d | "
+            f"{r.utilization_pct:g}% |"
+            for r in utilization
+        ),
+        "",
+        "## Waiting Time",
+        "Days that orders were ready for a step but nobody had started it.",
+        "",
+        "| Step | Total waiting | Orders that waited |",
+        "|---|---:|---:|",
+        *(f"| {r.skill} | {r.waiting_days:g}d | {r.waiting_orders} |" for r in waiting),
+        "",
+    ]
+
+
+def _cause_lines(
+    baseline: ScheduleResult,
+    both: ScheduleResult,
+    leave_only: ScheduleResult,
+    order_only: ScheduleResult,
+) -> list[str]:
+    def score(result: ScheduleResult) -> str:
+        days = result.objective_weighted_tardiness_days
+        return f"{days:g}d" if days is not None else "no plan"
+
+    def existing_orders(result: ScheduleResult) -> float:
+        known = {s.order_id for s in baseline.order_summaries}
+        return sum(s.weighted_tardiness_days for s in result.order_summaries if s.order_id in known)
+
+    return [
+        "## What Caused the Delay",
+        "| Case | Weighted tardiness | Of which existing orders |",
+        "|---|---:|---:|",
+        *(
+            f"| {name} | {score(result)} | {existing_orders(result):g}d |"
+            for name, result in (
+                ("No disruption", baseline),
+                ("Leave only", leave_only),
+                ("New order only", order_only),
+                ("Both", both),
+            )
+        ),
+        "",
+    ]
 
 
 def _handle_solve(args: argparse.Namespace) -> int:
@@ -219,6 +286,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
 
         fast_config = what_if_config(config)
         utilization = compute_utilization(baseline_result.tasks, engineers_dataset)
+        waiting = compute_waiting(baseline_result.tasks)
         ranking = rank_bottlenecks(
             engineers_dataset,
             float(baseline_result.objective_weighted_tardiness_days or 0.0),
@@ -231,6 +299,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
             metadata_path,
             analytics={
                 "engineer_utilization": [asdict(r) for r in utilization],
+                "waiting": [asdict(r) for r in waiting],
                 "bottleneck_ranking": [asdict(r) for r in ranking],
                 "single_point_of_failure_tasks": [asdict(p) for p in single_points],
             },
@@ -262,7 +331,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
                 f"tardiness={summary.tardiness_days:g}d | "
                 f"weighted={summary.weighted_tardiness_days:g}d"
             )
-        _print_analytics(utilization, ranking, describe_single_points(single_points))
+        _print_analytics(utilization, waiting, ranking, describe_single_points(single_points))
         return 0
 
     if not baseline_result.has_solution:
@@ -301,9 +370,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
         if plan.freeze_partition.released_in_progress
         else None
     )
-    interrupted = interrupted_segments(
-        plan.freeze_partition, (disruption_dataset.replan_start_day - 1) * TICKS_PER_DAY
-    )
+    interrupted = plan.freeze_partition.interrupted
 
     csv_path = output_dir / "scenario2_schedule.csv"
     metadata_path = output_dir / "scenario2_metadata.json"
@@ -325,7 +392,17 @@ def _handle_solve(args: argparse.Namespace) -> int:
 
     fast_config = what_if_config(config)
     leave_windows = disruption_dataset.leave_windows
-    utilization = compute_utilization(plan.result.tasks, engineers_dataset, leave_windows)
+    utilization = compute_utilization(
+        (*plan.result.tasks, *interrupted), engineers_dataset, leave_windows
+    )
+    waiting = compute_waiting(
+        plan.result.tasks,
+        release_day_by_order={
+            o.order_id: float(disruption_dataset.replan_start_day - 1)
+            for o in disruption_dataset.added_orders
+        },
+        interrupted=interrupted,
+    )
     ranking = rank_bottlenecks(
         engineers_dataset,
         float(plan.result.objective_weighted_tardiness_days or 0.0),
@@ -334,6 +411,17 @@ def _handle_solve(args: argparse.Namespace) -> int:
         ).result,
     )
     single_points = find_single_point_tasks(plan.merged_orders, engineers_dataset)
+
+    def solve_only(**without: tuple) -> ScheduleResult:
+        """Replan with one of the two events left out, to see what each one costs."""
+        return solve_disruption_schedule(
+            baseline_result,
+            orders_dataset,
+            engineers_dataset,
+            replace(disruption_dataset, **without),
+            fast_config,
+        ).result
+
     reopt = ReoptimizationResult(
         scenario_id=disruption_dataset.scenario,
         state=PlanningState(
@@ -362,6 +450,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
         metadata_path,
         analytics={
             "engineer_utilization": [asdict(r) for r in utilization],
+                "waiting": [asdict(r) for r in waiting],
             "bottleneck_ranking": [asdict(r) for r in ranking],
             "single_point_of_failure_tasks": [asdict(p) for p in single_points],
         },
@@ -374,7 +463,16 @@ def _handle_solve(args: argparse.Namespace) -> int:
         engineers_dataset,
         disruption_dataset,
         summary_path,
-        bottleneck_lines=bottleneck_table_lines(ranking),
+        cause_lines=_cause_lines(
+            baseline_result,
+            plan.result,
+            solve_only(added_orders=()),
+            solve_only(leave_windows=()),
+        ),
+        bottleneck_lines=[
+            *_usage_table_lines(utilization, waiting),
+            *bottleneck_table_lines(ranking),
+        ],
         recommendation_lines=[
             f"{i}. **{rec.proposed_action}** ({rec.category}). {rec.expected_benefit} "
             f"{rec.potential_downside}"
@@ -439,7 +537,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
             f"completion={comp.disruption_completion_day:g} | "
             f"slippage={slip_txt} | status={comp.status}"
         )
-    _print_analytics(utilization, ranking, describe_single_points(single_points))
+    _print_analytics(utilization, waiting, ranking, describe_single_points(single_points))
     return 0
 
 
@@ -479,7 +577,6 @@ def _handle_validate_output(args: argparse.Namespace) -> int:
             start_day=orders_dataset.start_day,
             orders=orders_dataset.orders + disruption_dataset.added_orders,
         )
-        replan_start_tick = (disruption_dataset.replan_start_day - 1) * TICKS_PER_DAY
         resume = args.scenario == "disruption-resume"
         csv_path = output_dir / (
             "scenario2_resume_schedule.csv" if resume else "scenario2_schedule.csv"
@@ -491,7 +588,7 @@ def _handle_validate_output(args: argparse.Namespace) -> int:
             leave_windows=disruption_dataset.leave_windows,
             frozen_tasks=partition.all_frozen,
             credited_ticks=(
-                credited_progress_ticks(partition, replan_start_tick) if resume else None
+                credited_progress_ticks(partition) if resume else None
             ),
         )
 

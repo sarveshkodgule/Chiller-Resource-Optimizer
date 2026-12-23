@@ -2,23 +2,30 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
+import hashlib
 import io
 import json
 import os
+import secrets
+import threading
+from collections import OrderedDict
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field, StringConstraints
 
 from chiller_optimizer import __version__
 from chiller_optimizer.assistant import AssistantToolchain, ManagementAssistant
 from chiller_optimizer.bottleneck import (
     compute_utilization,
+    compute_waiting,
     find_single_point_tasks,
     primary_bottlenecks,
     rank_bottlenecks,
@@ -28,16 +35,12 @@ from chiller_optimizer.env_loader import load_env_file
 
 load_env_file()
 from chiller_optimizer.db import InMemoryRepository, MongoRepository, create_repository
-from chiller_optimizer.disruption import interrupted_segments
 from chiller_optimizer.disruption_engine import (
     SUPPORTED_EVENT_TYPES,
-    EventManager,
     EventType,
     EventValidationError,
-    EventValidator,
     ImpactAnalyzer,
     MitigationRecommendationEngine,
-    PlanningDataUpdater,
     ScheduleComparator,
     ScheduleReoptimizer,
     parse_disruption_text,
@@ -46,13 +49,19 @@ from chiller_optimizer.duration import days_to_ticks
 from chiller_optimizer.models import (
     CANONICAL_SKILLS,
     CANONICAL_SKILL_SET,
-    TICKS_PER_DAY,
     Engineer,
     EngineersDataset,
     Order,
     OrdersDataset,
     ScheduledTask,
     ScheduleResult,
+)
+from chiller_optimizer.replanning import (
+    BasePlan,
+    base_from_approved,
+    build_state,
+    fresh_base,
+    replan,
 )
 from chiller_optimizer.scheduler import SolverConfig, solve_baseline_schedule, what_if_config
 
@@ -83,18 +92,21 @@ DEFAULT_CORS_ORIGINS = [
 ]
 
 
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
 class OrderCreateRequest(BaseModel):
-    order_id: str = Field(..., min_length=1)
-    chiller_type: str = Field(..., min_length=1)
-    capacity_tr: int = Field(..., gt=0)
-    priority_weight: int = Field(..., gt=0)
-    due_day: int = Field(..., gt=0)
-    task_durations_days: dict[str, float]
+    order_id: Text
+    chiller_type: Text
+    capacity_tr: int = Field(..., gt=0, le=100_000)
+    priority_weight: int = Field(..., gt=0, le=1_000)
+    due_day: int = Field(..., gt=0, le=3_650)
+    task_durations_days: dict[str, Annotated[float, Field(gt=0, le=365)]]
 
 
 class EngineerCreateRequest(BaseModel):
-    engineer_id: str = Field(..., min_length=1)
-    name: str = Field(..., min_length=1)
+    engineer_id: Text
+    name: Text
     primary_skills: list[str]
     secondary_skills: list[str] = Field(default_factory=list)
     max_capacity_tr_by_skill: dict[str, int] = Field(default_factory=dict)
@@ -114,6 +126,7 @@ class DisruptionRequest(BaseModel):
     events: list[dict[str, Any]]
     run_mitigation_simulations: bool = True
     resume_interrupted: bool = False
+    continue_from_approved: bool = False
     horizon_days: int | None = Field(default=None, gt=0)
     time_limit_seconds: float = Field(default=WEB_TIME_LIMIT_SECONDS, gt=0)
     random_seed: int = 42
@@ -123,6 +136,7 @@ class ParseDisruptionTextRequest(BaseModel):
     text: str = Field(..., min_length=1)
     cutoff_day: int = Field(default=3, gt=0)
     scenario_id: str = Field(default="nl_disruption", min_length=1)
+    continue_from_approved: bool = False
 
 
 class AssistantAskRequest(BaseModel):
@@ -130,24 +144,75 @@ class AssistantAskRequest(BaseModel):
     cutoff_day: int = Field(default=3, gt=0)
     events: list[dict[str, Any]] | None = None
     run_simulations: bool = True
+    resume_interrupted: bool = False
+    continue_from_approved: bool = False
 
 
 class ApproveScheduleRequest(BaseModel):
-    scenario_id: str = Field(..., min_length=1)
-    run_type: str = Field(default="baseline")
-    status: str = Field(..., min_length=1)
-    horizon_days: int
-    objective_weighted_tardiness_days: float | None = None
-    secondary_skill_multiplier: float | None = None
-    tasks: list[dict[str, Any]]
-    order_summaries: list[dict[str, Any]] = Field(default_factory=list)
-    engineers: list[dict[str, Any]] = Field(default_factory=list)
-    orders: list[dict[str, Any]] = Field(default_factory=list)
-    leave_windows: list[dict[str, Any]] = Field(default_factory=list)
-    interrupted_segments: list[dict[str, Any]] = Field(default_factory=list)
-    cutoff_day: int | None = None
-    approved_by: str = Field(default="Manager", min_length=1)
+    plan_id: str = Field(..., min_length=1)
+    approved_by: Text
     approval_note: str = ""
+
+
+APPROVED_PLAN_FIELDS = (
+    "scenario_id",
+    "run_type",
+    "status",
+    "horizon_days",
+    "objective_weighted_tardiness_days",
+    "secondary_skill_multiplier",
+    "tasks",
+    "order_summaries",
+    "engineers",
+    "orders",
+    "leave_windows",
+    "interrupted_segments",
+    "cutoff_day",
+    "event_history",
+    "data_fingerprint",
+)
+
+
+class PlanStore:
+    """Plans calculated by this server, so that only those can be approved."""
+
+    def __init__(self, max_plans: int = 100) -> None:
+        self._plans: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._max_plans = max_plans
+        self._lock = threading.Lock()
+
+    def add(self, plan: dict[str, Any]) -> str:
+        plan_id = secrets.token_urlsafe(12)
+        with self._lock:
+            self._plans[plan_id] = plan
+            while len(self._plans) > self._max_plans:
+                self._plans.popitem(last=False)
+        return plan_id
+
+    def get(self, plan_id: str) -> dict[str, Any] | None:
+        return self._plans.get(plan_id)
+
+
+def _data_fingerprint(orders_ds: OrdersDataset, engineers_ds: EngineersDataset) -> str:
+    """Changes whenever an order or engineer changes."""
+    data = {
+        "orders": sorted((asdict(o) for o in orders_ds.orders), key=lambda o: o["order_id"]),
+        "engineers": sorted(
+            (asdict(e) for e in engineers_ds.engineers), key=lambda e: e["engineer_id"]
+        ),
+    }
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def _login_user(header: str | None, password: str) -> str | None:
+    """Return the user name of a valid HTTP Basic login, otherwise None."""
+    try:
+        scheme, _, encoded = (header or "").partition(" ")
+        user, _, given = base64.b64decode(encoded, validate=True).decode().partition(":")
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+    valid = scheme.lower() == "basic" and secrets.compare_digest(given.encode(), password.encode())
+    return user.strip() if valid and user.strip() else None
 
 
 def _serialize_task(task: ScheduledTask) -> dict[str, Any]:
@@ -186,6 +251,7 @@ def _compute_utilization_and_bottlenecks(
         "engineer_utilization": [
             asdict(r) for r in compute_utilization(result.tasks, engineers_ds)
         ],
+        "waiting": [asdict(r) for r in compute_waiting(result.tasks)],
         "bottleneck_ranking": [asdict(r) for r in ranking],
         "primary_bottleneck": [asdict(r) for r in primary_bottlenecks(ranking)],
         "single_point_of_failure_tasks": [
@@ -274,6 +340,8 @@ def _load_current_datasets(repo: Repository) -> tuple[OrdersDataset, EngineersDa
 
     db_orders = repo.load_orders()
     db_engineers = repo.load_engineers()
+    if db_orders is None and not repo.ping():
+        raise HTTPException(status_code=503, detail="The database is not reachable.")
 
     orders_ds = (
         OrdersDataset(
@@ -373,6 +441,23 @@ def create_app(repository: Repository | None = None) -> FastAPI:
         if cors_env
         else DEFAULT_CORS_ORIGINS
     )
+    password = os.getenv("APP_PASSWORD", "").strip()
+
+    @app.middleware("http")
+    async def require_login(request: Request, call_next):
+        """Ask for a login when APP_PASSWORD is set. The user name is recorded on approvals."""
+        request.state.user = None
+        if password and request.method != "OPTIONS" and request.url.path != "/api/health":
+            request.state.user = _login_user(request.headers.get("authorization"), password)
+            if request.state.user is None:
+                return JSONResponse(
+                    {"detail": "Please log in with your name and the team password."},
+                    status_code=401,
+                    headers={"WWW-Authenticate": 'Basic realm="Chiller Design Planner"'},
+                )
+        return await call_next(request)
+
+    # Added last so that it also covers login errors.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allow_origins,
@@ -382,6 +467,33 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     )
 
     repo = repository or create_repository()
+    plans = PlanStore()
+
+    def approved_plan(fingerprint: str) -> dict[str, Any] | None:
+        """The approved plan, marked as outdated if orders or engineers changed since."""
+        active = repo.get_active_schedule()
+        if active is None:
+            return None
+        return {**active, "outdated": active.get("data_fingerprint") != fingerprint}
+
+    def base_plan(
+        continue_from_approved: bool,
+        orders_ds: OrdersDataset,
+        engineers_ds: EngineersDataset,
+        config: SolverConfig,
+    ) -> BasePlan:
+        if not continue_from_approved:
+            return fresh_base(orders_ds, engineers_ds, config)
+        active = approved_plan(_data_fingerprint(orders_ds, engineers_ds))
+        if active is None:
+            raise HTTPException(status_code=409, detail="No plan has been approved yet.")
+        if active["outdated"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Orders or engineers changed after the approval. "
+                "Approve a new plan first, or start from the original plan.",
+            )
+        return base_from_approved(active)
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -390,6 +502,7 @@ def create_app(repository: Repository | None = None) -> FastAPI:
             "version": __version__,
             "mongodb": repo.storage_label,
             "mongodb_db": repo.db_name,
+            "login_required": bool(password),
             "supported_event_count": len(SUPPORTED_EVENT_TYPES),
         }
 
@@ -479,7 +592,7 @@ def create_app(repository: Repository | None = None) -> FastAPI:
         if not saved:
             raise HTTPException(status_code=503, detail="MongoDB is not connected.")
 
-    @app.put("/api/orders/{order_id}")
+    @app.put("/api/orders/{order_id:path}")
     def update_order(order_id: str, req: OrderCreateRequest) -> dict[str, Any]:
         orders_ds, _ = _load_current_datasets(repo)
         require_existing(order_id, {o.order_id for o in orders_ds.orders}, "Order")
@@ -487,7 +600,7 @@ def create_app(repository: Repository | None = None) -> FastAPI:
         require_saved(repo.upsert_order(order))
         return {"order": asdict(order), "persisted": True}
 
-    @app.delete("/api/orders/{order_id}")
+    @app.delete("/api/orders/{order_id:path}")
     def delete_order(order_id: str) -> dict[str, Any]:
         orders_ds, _ = _load_current_datasets(repo)
         ids = {o.order_id for o in orders_ds.orders}
@@ -497,7 +610,7 @@ def create_app(repository: Repository | None = None) -> FastAPI:
         require_saved(repo.delete_order(order_id))
         return {"deleted": order_id}
 
-    @app.put("/api/engineers/{engineer_id}")
+    @app.put("/api/engineers/{engineer_id:path}")
     def update_engineer(engineer_id: str, req: EngineerCreateRequest) -> dict[str, Any]:
         _, engineers_ds = _load_current_datasets(repo)
         require_existing(engineer_id, {e.engineer_id for e in engineers_ds.engineers}, "Engineer")
@@ -505,7 +618,7 @@ def create_app(repository: Repository | None = None) -> FastAPI:
         require_saved(repo.upsert_engineer(engineer))
         return {"engineer": asdict(engineer), "persisted": True}
 
-    @app.delete("/api/engineers/{engineer_id}")
+    @app.delete("/api/engineers/{engineer_id:path}")
     def delete_engineer(engineer_id: str) -> dict[str, Any]:
         _, engineers_ds = _load_current_datasets(repo)
         ids = {e.engineer_id for e in engineers_ds.engineers}
@@ -531,9 +644,30 @@ def create_app(repository: Repository | None = None) -> FastAPI:
         require_saved(repo.replace_data(orders, engineers))
         return {"loaded": name, "orders": len(orders), "engineers": len(engineers)}
 
+    def store_plan(
+        plan: dict[str, Any],
+        orders_ds: OrdersDataset,
+        engineers_ds: EngineersDataset,
+        *,
+        event_history: list[dict[str, Any]] | None = None,
+    ) -> str | None:
+        """Keep a calculated plan so that it can be approved by its id."""
+        if not plan["tasks"]:
+            return None
+        return plans.add(
+            {
+                "cutoff_day": None,
+                "leave_windows": [],
+                "interrupted_segments": [],
+                **plan,
+                "event_history": event_history or [],
+                "data_fingerprint": _data_fingerprint(orders_ds, engineers_ds),
+            }
+        )
+
     @app.get("/api/schedule/active")
     def get_active_schedule() -> dict[str, Any]:
-        active = repo.get_active_schedule()
+        active = approved_plan(_data_fingerprint(*_load_current_datasets(repo)))
         return {"active": active, "mongodb": repo.storage_label}
 
     @app.get("/api/schedule/auto-preview")
@@ -555,7 +689,7 @@ def create_app(repository: Repository | None = None) -> FastAPI:
             order_summaries,
             result.objective_weighted_tardiness_days,
         )
-        return {
+        plan = {
             "scenario_id": orders_ds.scenario,
             "run_type": "baseline",
             "schedule_state": "DRAFT_PREVIEW",
@@ -576,31 +710,33 @@ def create_app(repository: Repository | None = None) -> FastAPI:
                 {"order_id": o.order_id, "due_day": o.due_day, "chiller_type": o.chiller_type}
                 for o in orders_ds.orders
             ],
+        }
+        return {
+            **plan,
+            "plan_id": store_plan(plan, orders_ds, engineers_ds),
             "analytics": analytics,
             "diff_vs_active": diff,
             "active_version": active.get("version") if active else None,
         }
 
     @app.post("/api/schedule/approve")
-    def approve_schedule(req: ApproveScheduleRequest) -> dict[str, Any]:
-        if not req.tasks:
-            raise HTTPException(status_code=400, detail="Cannot approve an empty schedule.")
+    def approve_schedule(req: ApproveScheduleRequest, request: Request) -> dict[str, Any]:
+        plan = plans.get(req.plan_id)
+        if plan is None:
+            raise HTTPException(
+                status_code=409, detail="This plan is no longer available. Calculate it again."
+            )
+        fingerprint = _data_fingerprint(*_load_current_datasets(repo))
+        if plan["data_fingerprint"] != fingerprint:
+            raise HTTPException(
+                status_code=409,
+                detail="Orders or engineers changed after this plan was made. Calculate it again.",
+            )
+        approver = request.state.user or req.approved_by
         saved = repo.save_active_schedule(
             {
-                "scenario_id": req.scenario_id,
-                "run_type": req.run_type,
-                "status": req.status,
-                "horizon_days": req.horizon_days,
-                "objective_weighted_tardiness_days": req.objective_weighted_tardiness_days,
-                "secondary_skill_multiplier": req.secondary_skill_multiplier,
-                "tasks": req.tasks,
-                "order_summaries": req.order_summaries,
-                "engineers": req.engineers,
-                "orders": req.orders,
-                "leave_windows": req.leave_windows,
-                "interrupted_segments": req.interrupted_segments,
-                "cutoff_day": req.cutoff_day,
-                "approved_by": req.approved_by.strip(),
+                **{key: plan[key] for key in APPROVED_PLAN_FIELDS},
+                "approved_by": approver,
                 "approval_note": req.approval_note.strip(),
             }
         )
@@ -611,18 +747,18 @@ def create_app(repository: Repository | None = None) -> FastAPI:
             )
         repo.save_run(
             {
-                "scenario_id": req.scenario_id,
-                "run_type": f"approved_{req.run_type}",
-                "status": req.status,
-                "weighted_tardiness_days": req.objective_weighted_tardiness_days,
-                "task_count": len(req.tasks),
-                "horizon_days": req.horizon_days,
-                "approved_by": req.approved_by.strip(),
+                "scenario_id": plan["scenario_id"],
+                "run_type": f"approved_{plan['run_type']}",
+                "status": plan["status"],
+                "weighted_tardiness_days": plan["objective_weighted_tardiness_days"],
+                "task_count": len(plan["tasks"]),
+                "horizon_days": plan["horizon_days"],
+                "approved_by": approver,
                 "version": saved["version"],
             }
         )
         repo.save_audit_entries(
-            req.scenario_id,
+            plan["scenario_id"],
             [
                 {
                     "sequence": 1,
@@ -630,13 +766,12 @@ def create_app(repository: Repository | None = None) -> FastAPI:
                     "event_type": "SCHEDULE_APPROVED",
                     "status": "APPLIED",
                     "message": (
-                        f"Schedule v{saved['version']} ({req.run_type}) approved by "
-                        f"{req.approved_by.strip()}."
+                        f"Schedule v{saved['version']} ({plan['run_type']}) approved by {approver}."
                     ),
                 }
             ],
         )
-        return {"active": saved, "persisted": True}
+        return {"active": {**saved, "outdated": False}, "persisted": True}
 
     @app.get("/api/export/csv")
     def export_schedule_csv() -> StreamingResponse:
@@ -730,6 +865,19 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     @app.post("/api/disrupt/parse-text")
     def parse_text_to_events(req: ParseDisruptionTextRequest) -> dict[str, Any]:
         orders_ds, engineers_ds = _load_current_datasets(repo)
+        if req.continue_from_approved:
+            # Orders and people added by the approved plan can be mentioned too.
+            base = base_plan(True, orders_ds, engineers_ds, SolverConfig())
+            if base.events:
+                state = build_state(
+                    orders_ds,
+                    engineers_ds,
+                    base,
+                    scenario_id=req.scenario_id,
+                    cutoff_day=max(req.cutoff_day, base.earliest_cutoff_day),
+                    events=[],
+                )
+                orders_ds, engineers_ds = state.orders_dataset, state.engineers_dataset
         try:
             parsed = parse_disruption_text(
                 req.text,
@@ -754,58 +902,41 @@ def create_app(repository: Repository | None = None) -> FastAPI:
     @app.post("/api/disrupt")
     def run_disruption(req: DisruptionRequest) -> dict[str, Any]:
         orders_ds, engineers_ds = _load_current_datasets(repo)
-        raw_batch = {
-            "scenario_id": req.scenario_id,
-            "cutoff_day": req.cutoff_day,
-            "description": req.description,
-            "events": req.events,
-        }
-        try:
-            batch = EventValidator(
-                existing_order_ids={o.order_id for o in orders_ds.orders},
-                valid_engineer_ids={e.engineer_id for e in engineers_ds.engineers},
-                supported_event_types=SUPPORTED_EVENT_TYPES,
-            ).validate_batch_dict(raw_batch, source_name="api_request")
-        except EventValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
+        if not req.events:
+            raise HTTPException(status_code=400, detail="Add at least one event.")
         config = SolverConfig(
             horizon_days=req.horizon_days,
             time_limit_seconds=req.time_limit_seconds,
             random_seed=req.random_seed,
         )
-        baseline = solve_baseline_schedule(orders_ds, engineers_ds, config)
+        base = base_plan(req.continue_from_approved, orders_ds, engineers_ds, config)
+        baseline = base.result
         if not baseline.has_solution:
             return {
-                "scenario_id": batch.scenario_id,
+                "scenario_id": req.scenario_id,
                 "run_type": "disruption",
                 "status": baseline.status.value,
                 "has_solution": False,
                 "message": f"Baseline infeasible: {baseline.message}",
                 "tasks": [],
             }
-
-        event_manager = EventManager()
         try:
-            state = PlanningDataUpdater().apply_batch(
+            reopt, audit = replan(
                 orders_ds,
                 engineers_ds,
-                batch,
-                event_manager=event_manager,
+                base,
+                config,
+                scenario_id=req.scenario_id,
+                cutoff_day=req.cutoff_day,
+                events=req.events,
+                description=req.description,
+                resume_interrupted=req.resume_interrupted,
             )
         except EventValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        state = replace(state, resume_interrupted=req.resume_interrupted)
-        reopt = ScheduleReoptimizer().reoptimize(
-            baseline,
-            state,
-            config,
-            event_manager=event_manager,
-        )
-        interrupted = interrupted_segments(
-            reopt.freeze_partition, (batch.cutoff_day - 1) * TICKS_PER_DAY
-        )
+        state = reopt.state
+        interrupted = reopt.freeze_partition.interrupted
         # Report both ways of treating interrupted work, whichever one was selected.
         interrupted_options = None
         if interrupted:
@@ -844,24 +975,29 @@ def create_app(repository: Repository | None = None) -> FastAPI:
             if req.run_mitigation_simulations and reopt.result.status.value == "OPTIMAL"
             else ()
         )
-        audit_dicts = [asdict(entry) for entry in event_manager.history]
-        persisted_audit = repo.save_audit_entries(batch.scenario_id, audit_dicts)
+        audit_dicts = [asdict(entry) for entry in audit]
+        persisted_audit = repo.save_audit_entries(req.scenario_id, audit_dicts)
         persisted_run = repo.save_run(
             {
-                "scenario_id": batch.scenario_id,
+                "scenario_id": req.scenario_id,
                 "run_type": "disruption",
                 "status": reopt.result.status.value,
                 "weighted_tardiness_days": reopt.result.objective_weighted_tardiness_days,
                 "task_count": len(reopt.result.tasks),
                 "horizon_days": reopt.result.horizon_days,
-                "event_count": len(batch.events),
+                "event_count": len(req.events),
             }
         )
 
-        return {
-            "scenario_id": batch.scenario_id,
+        release_days = {
+            o.order_id: float(req.cutoff_day - 1)
+            for o in state.orders_dataset.orders
+            if o.order_id not in {s.order_id for s in baseline.order_summaries}
+        }
+        plan = {
+            "scenario_id": req.scenario_id,
             "run_type": "disruption",
-            "cutoff_day": batch.cutoff_day,
+            "cutoff_day": req.cutoff_day,
             "status": reopt.result.status.value,
             "has_solution": reopt.result.has_solution,
             "horizon_days": reopt.result.horizon_days,
@@ -876,9 +1012,18 @@ def create_app(repository: Repository | None = None) -> FastAPI:
             "engineer_utilization": [
                 asdict(r)
                 for r in compute_utilization(
-                    reopt.result.tasks, state.engineers_dataset, state.leave_windows
+                    (*reopt.result.tasks, *interrupted),
+                    state.engineers_dataset,
+                    state.leave_windows,
                 )
             ],
+            "waiting": [
+                asdict(r)
+                for r in compute_waiting(
+                    reopt.result.tasks, release_day_by_order=release_days, interrupted=interrupted
+                )
+            ],
+            "continued_from_approved": req.continue_from_approved,
             "resume_interrupted": req.resume_interrupted,
             "interrupted_options": interrupted_options,
             "interrupted_segments": [_serialize_task(t) for t in interrupted],
@@ -897,16 +1042,25 @@ def create_app(repository: Repository | None = None) -> FastAPI:
             "audit_log": audit_dicts,
             "persisted": persisted_run and persisted_audit,
         }
+        plan["plan_id"] = store_plan(
+            plan, orders_ds, engineers_ds, event_history=[*base.events, *req.events]
+        )
+        return plan
 
     @app.post("/api/assistant/ask")
     def ask_management_assistant(req: AssistantAskRequest) -> dict[str, Any]:
         orders_ds, engineers_ds = _load_current_datasets(repo)
+        config = SolverConfig(time_limit_seconds=WEB_TIME_LIMIT_SECONDS)
+        base = base_plan(req.continue_from_approved, orders_ds, engineers_ds, config)
         toolchain = AssistantToolchain(
             orders_ds,
             engineers_ds,
             cutoff_day=req.cutoff_day,
             events=req.events,
             run_simulations=req.run_simulations,
+            config=config,
+            base=base,
+            resume_interrupted=req.resume_interrupted,
         )
         try:
             response = ManagementAssistant().ask(

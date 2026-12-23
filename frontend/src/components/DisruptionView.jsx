@@ -3,6 +3,7 @@ import { api } from "../api.js";
 import AskBox from "./AskBox.jsx";
 import GanttChart from "./GanttChart.jsx";
 import {
+  ApproveForm,
   BottleneckTable,
   Details,
   Kpis,
@@ -10,6 +11,7 @@ import {
   SHORT_SKILL,
   SkillDurations,
   Table,
+  WaitingTable,
   bottleneckNames,
   toNumbers,
 } from "./common.jsx";
@@ -27,6 +29,10 @@ const EVENT_FORMS = {
     label: "Task takes longer",
     fields: ["order_id", "task_name", "delta_days"],
   },
+  REWORK_TASK_ADDED: {
+    label: "Rework needed",
+    fields: ["order_id", "task_name", "duration_days"],
+  },
   SUBCONTRACTOR_ADDED: { label: "Extra person joins", fields: ["name", "skill"] },
 };
 
@@ -36,7 +42,10 @@ const NUMBER_FIELDS = {
   due_day: "Due day",
   capacity_tr: "Size (TR)",
   delta_days: "Extra days",
+  duration_days: "Rework days",
 };
+
+const HALF_DAY_FIELDS = new Set(["delta_days", "duration_days"]);
 
 const NUMBER_KEYS = new Set([...Object.keys(NUMBER_FIELDS), "priority_weight"]);
 
@@ -56,6 +65,8 @@ function describe(event, engineers) {
       return `${event.order_id} now has ${event.priority_weight}x priority`;
     case "TASK_DURATION_INCREASED":
       return `${event.order_id} ${SHORT_SKILL[event.task_name] || event.task_name} takes ${event.delta_days} more day(s)`;
+    case "REWORK_TASK_ADDED":
+      return `${event.order_id} ${SHORT_SKILL[event.task_name] || event.task_name} needs ${event.duration_days} day(s) of rework`;
     case "SUBCONTRACTOR_ADDED":
       return `${event.name} joins for ${event.primary_skills.map((s) => SHORT_SKILL[s] || s).join(", ")}`;
     default:
@@ -77,6 +88,7 @@ function EventForm({ day, orders, engineers, skills, onAdd }) {
     due_day: Number(day) + 10,
     capacity_tr: 100,
     delta_days: 1,
+    duration_days: 1,
     priority_weight: 4,
     durations: Object.fromEntries(skills.map((s) => [s, 1])),
   });
@@ -140,8 +152,8 @@ function EventForm({ day, orders, engineers, skills, onAdd }) {
         <input
           required
           type={numeric ? "number" : "text"}
-          min={numeric ? (key === "delta_days" ? 0.5 : 1) : undefined}
-          step={key === "delta_days" ? 0.5 : undefined}
+          min={numeric ? (HALF_DAY_FIELDS.has(key) ? 0.5 : 1) : undefined}
+          step={HALF_DAY_FIELDS.has(key) ? 0.5 : undefined}
           value={values[key]}
           onChange={set(key)}
         />
@@ -188,9 +200,11 @@ function Result({ result, busy, onApprove, batch }) {
       <section className="card">
         <div className="card-header">
           <h2>New plan from Day {result.cutoff_day}</h2>
-          <button className="btn" disabled={busy} onClick={() => onApprove(result)}>
-            Approve new plan
-          </button>
+          <ApproveForm
+            label="Approve new plan"
+            busy={busy}
+            onApprove={(name) => onApprove(result, name)}
+          />
         </div>
         <GanttChart
           tasks={result.tasks}
@@ -263,23 +277,30 @@ function Result({ result, busy, onApprove, batch }) {
           utilization={result.engineer_utilization}
           score={result.objective_weighted_tardiness_days}
         />
+        <WaitingTable waiting={result.waiting} />
       </Details>
 
       <AskBox
-        events={batch.events}
-        cutoffDay={batch.cutoff_day}
+        context={batch}
         suggestions={["What is the main bottleneck?", "Explain the schedule changes", "Compare mitigations"]}
       />
     </>
   );
 }
 
-export default function DisruptionView({ orders, engineers, skills, busy, run, onApprove }) {
-  const [day, setDay] = useState(3);
+export default function DisruptionView(props) {
+  const { skills, busy, run, onApprove, active } = props;
+  // A plan can only be continued while the data behind it is unchanged.
+  const canContinue = Boolean(active) && !active.outdated;
+  const [continuing, setContinuing] = useState(canContinue);
+  const orders = continuing ? active.order_summaries : props.orders;
+  const engineers = continuing ? active.engineers : props.engineers;
+  const [day, setDay] = useState((canContinue && active.cutoff_day) || 3);
   const [events, setEvents] = useState([]);
   const [resume, setResume] = useState(false);
   const [text, setText] = useState("");
   const [done, setDone] = useState(null);
+  const [warnings, setWarnings] = useState([]);
 
   const change = (next) => {
     setEvents(next.map((e, i) => ({ ...e, event_id: `EV-${i + 1}` })));
@@ -288,8 +309,13 @@ export default function DisruptionView({ orders, engineers, skills, busy, run, o
 
   const replan = () =>
     run(async () => {
-      const batch = { scenario_id: "disruption", cutoff_day: Number(day), events };
-      const result = await api.runDisruption({ ...batch, resume_interrupted: resume });
+      const batch = {
+        cutoff_day: Number(day),
+        events,
+        resume_interrupted: resume,
+        continue_from_approved: continuing,
+      };
+      const result = await api.runDisruption({ scenario_id: "disruption", ...batch });
       if (!result.has_solution) {
         throw new Error(
           `No plan is possible: ${result.message || "no engineer can do some of the work."}`
@@ -309,6 +335,8 @@ export default function DisruptionView({ orders, engineers, skills, busy, run, o
             onClick={() =>
               run(async () => {
                 const preset = await api.getScenario2();
+                setContinuing(false); // Scenario 2 is defined against the original plan.
+                setWarnings([]);
                 setDay(preset.cutoff_day);
                 change(preset.events);
               })
@@ -318,11 +346,25 @@ export default function DisruptionView({ orders, engineers, skills, busy, run, o
           </button>
         </div>
 
+        {canContinue && (
+          <label className="checkbox-row start-from">
+            <input
+              type="checkbox"
+              checked={continuing}
+              onChange={(e) => {
+                setContinuing(e.target.checked);
+                change([]);
+              }}
+            />
+            Continue from approved plan v{active.version}, keeping its earlier events
+          </label>
+        )}
+
         <label className="day-field">
           Re-plan from the morning of Day
           <input
             type="number"
-            min="1"
+            min={(continuing && active.cutoff_day) || 1}
             value={day}
             onChange={(e) => {
               setDay(e.target.value);
@@ -332,7 +374,7 @@ export default function DisruptionView({ orders, engineers, skills, busy, run, o
         </label>
 
         <EventForm
-          key={`${orders.length}-${engineers.length}`}
+          key={`${orders.length}-${engineers.length}-${continuing}-${day}`}
           day={day}
           orders={orders}
           engineers={engineers}
@@ -345,7 +387,12 @@ export default function DisruptionView({ orders, engineers, skills, busy, run, o
           onSubmit={(e) => {
             e.preventDefault();
             run(async () => {
-              const res = await api.parseText({ text, cutoff_day: Number(day) });
+              const res = await api.parseText({
+                text,
+                cutoff_day: Number(day),
+                continue_from_approved: continuing,
+              });
+              setWarnings(res.warnings.filter((w) => w.includes("assumed")));
               change([...events, ...res.batch.events]);
               setText("");
             });
@@ -362,6 +409,12 @@ export default function DisruptionView({ orders, engineers, skills, busy, run, o
             Add from text
           </button>
         </form>
+
+        {warnings.map((w) => (
+          <div className="banner banner-warn" key={w}>
+            {w}
+          </div>
+        ))}
 
         {events.length > 0 && (
           <ul className="event-list">

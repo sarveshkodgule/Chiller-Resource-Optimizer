@@ -3,12 +3,14 @@ import { api } from "../api.js";
 import AskBox from "./AskBox.jsx";
 import GanttChart from "./GanttChart.jsx";
 import {
+  ApproveForm,
   BottleneckTable,
   Details,
   Kpis,
   LateBadge,
   SHORT_SKILL,
   Table,
+  WaitingTable,
   bottleneckNames,
   priorityLabel,
 } from "./common.jsx";
@@ -49,13 +51,11 @@ export default function PlanView({ plan, active, busy, onApprove, startOnApprove
         )}
         <div className="toolbar">
           {!showApproved && (
-            <button
-              className="btn"
-              disabled={busy}
-              onClick={async () => (await onApprove(plan)) && setView("approved")}
-            >
-              Approve plan
-            </button>
+            <ApproveForm
+              label="Approve plan"
+              busy={busy}
+              onApprove={async (name) => (await onApprove(plan, name)) && setView("approved")}
+            />
           )}
           {showApproved && (
             <a className="btn btn-plain" href={api.exportCsvUrl()}>
@@ -65,6 +65,17 @@ export default function PlanView({ plan, active, busy, onApprove, startOnApprove
         </div>
       </div>
 
+      {showApproved && (
+        <p className="muted">
+          Approved by {active.approved_by} on {new Date(active.approved_at).toLocaleString()}.
+        </p>
+      )}
+      {showApproved && active.outdated && (
+        <div className="banner banner-warn">
+          Orders or engineers changed after this approval. Check the current plan and approve it.
+        </div>
+      )}
+
       <Kpis
         items={[
           {
@@ -72,7 +83,7 @@ export default function PlanView({ plan, active, busy, onApprove, startOnApprove
             value: shown.objective_weighted_tardiness_days,
             note: "Days late × priority. Lower is better.",
           },
-          { label: "Late orders", value: `${late} of ${shown.orders?.length}` },
+          { label: "Late orders", value: `${late} of ${shown.order_summaries?.length}` },
           ...(analytics
             ? [{ label: "Bottleneck", value: bottleneckNames(analytics.bottleneck_ranking) }]
             : []),
@@ -127,6 +138,7 @@ export default function PlanView({ plan, active, busy, onApprove, startOnApprove
             utilization={analytics.engineer_utilization}
             score={plan.objective_weighted_tardiness_days}
           />
+          <WaitingTable waiting={analytics.waiting} />
           <h3>How busy is each engineer?</h3>
           <Table
             head={["Engineer", "Working days", "Busy"]}

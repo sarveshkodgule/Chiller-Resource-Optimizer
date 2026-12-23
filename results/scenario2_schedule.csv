@@ -22,5 +22,5 @@ ORD-104,2D Manufacturing Drawings,E4,16.0,17.0,1.0,False
 ORD-105,Thermal Sizing,E3,2.5,4.0,1.5,True
 ORD-105,3D CAD Modeling,E3,4.0,6.0,2.0,False
 ORD-105,Sheet Metal & Piping,E3,6.0,7.0,1.0,False
-ORD-105,Electrical & PLC,E5,7.5,8.5,1.0,False
-ORD-105,2D Manufacturing Drawings,E4,8.5,9.5,1.0,False
+ORD-105,Electrical & PLC,E5,7.0,8.0,1.0,False
+ORD-105,2D Manufacturing Drawings,E4,8.0,9.0,1.0,False

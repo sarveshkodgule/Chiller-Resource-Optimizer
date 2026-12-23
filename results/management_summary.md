@@ -20,22 +20,52 @@
 | ORD-102 | 2 | 12 | 12.5 | 13 | +0.5d | SLIPPED |
 | ORD-103 | 4 | 16 | 18 | 22 | +4d | SLIPPED |
 | ORD-104 | 1 | 15 | 18.5 | 17 | -1.5d | IMPROVED |
-| ORD-105 | 4 | 11 | — | 9.5 | — | NEW_ORDER |
+| ORD-105 | 4 | 11 | — | 9 | — | NEW_ORDER |
+
+## What Caused the Delay
+| Case | Weighted tardiness | Of which existing orders |
+|---|---:|---:|
+| No disruption | 12.5d | 12.5d |
+| Leave only | 25.5d | 25.5d |
+| New order only | 16d | 16d |
+| Both | 28d | 28d |
 
 ## If Interrupted Work Can Be Resumed
 The plan above restarts interrupted work from zero. If the same engineer can continue where they stopped, weighted tardiness is **23d** instead of 28d.
 
 | Order | Done (restart) | Done (resume) |
 |---|---:|---:|
-| ORD-101 | 7.5 | 8.5 |
+| ORD-101 | 7.5 | 7.5 |
 | ORD-102 | 13 | 13 |
 | ORD-103 | 22 | 21 |
 | ORD-104 | 17 | 16 |
-| ORD-105 | 9.5 | 9.5 |
+| ORD-105 | 9 | 9 |
 
 ## Structural Single Points of Failure
 - **Electrical & PLC**: only E5 (Vikram) can do ORD-101 (50 TR), ORD-102 (200 TR), ORD-103 (500 TR), ORD-104 (100 TR), ORD-105 (80 TR).
 - **Thermal Sizing**: only E1 (Anil) can do ORD-103 (500 TR).
+
+## Engineer Utilization
+Assigned days divided by the schedule length, without leave days. Work lost to an interruption counts as assigned.
+
+| Engineer | Assigned | Available | Utilization |
+|---|---:|---:|---:|
+| E1 (Anil) | 7d | 19d | 36.8% |
+| E2 (Priya) | 12d | 22d | 54.5% |
+| E3 (Rohan) | 15d | 22d | 68.2% |
+| E4 (Sneha) | 10.5d | 22d | 47.7% |
+| E5 (Vikram) | 9d | 22d | 40.9% |
+
+## Waiting Time
+Days that orders were ready for a step but nobody had started it.
+
+| Step | Total waiting | Orders that waited |
+|---|---:|---:|
+| Thermal Sizing | 12.5d | 3 |
+| 3D CAD Modeling | 0.5d | 1 |
+| Sheet Metal & Piping | 0d | 0 |
+| Electrical & PLC | 0d | 0 |
+| 2D Manufacturing Drawings | 0d | 0 |
 
 ## Bottleneck Ranking (What If We Had One More?)
 | Extra engineer like | Weighted tardiness | Improvement |

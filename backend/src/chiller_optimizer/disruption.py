@@ -17,6 +17,7 @@ from chiller_optimizer.models import (
     OrdersDataset,
     ScheduledTask,
     ScheduleResult,
+    leave_tick_ranges,
 )
 from chiller_optimizer.scheduler import SolverConfig, solve_schedule
 
@@ -28,6 +29,7 @@ class FreezePartition:
     frozen_completed: tuple[ScheduledTask, ...]
     frozen_in_progress: tuple[ScheduledTask, ...]
     released_in_progress: tuple[ScheduledTask, ...]
+    interrupted: tuple[ScheduledTask, ...] = ()  # The part of released tasks already worked
 
     @property
     def all_frozen(self) -> tuple[ScheduledTask, ...]:
@@ -78,7 +80,9 @@ def partition_baseline_tasks(
     """Classify baseline tasks into frozen completed, retained in-progress, or released.
 
     Non-preemptive policy at the disruption boundary:
-    - Tasks ending at or before ``freeze_completed_through_day`` are always frozen.
+    - Tasks ending at or before ``freeze_completed_through_day`` are frozen, unless the
+      engineer was already on leave then: that work did not happen, and neither did
+      any later step of the same order.
     - Tasks straddling the replan start boundary are retained on their original
       engineer ONLY if that engineer has no leave overlapping the task window.
     - Otherwise, the task is released for rescheduling from the replan start onward.
@@ -89,44 +93,56 @@ def partition_baseline_tasks(
     frozen_completed: list[ScheduledTask] = []
     frozen_in_progress: list[ScheduledTask] = []
     released_in_progress: list[ScheduledTask] = []
+    interrupted: list[ScheduledTask] = []
+    leave_windows = disruption_dataset.leave_windows
 
-    for task in baseline_result.tasks:
-        if task.end_tick <= freeze_end_tick:
+    started = [t for t in baseline_result.tasks if t.start_tick < replan_start_tick]
+    # Later steps of an order start after the missed step should have ended.
+    missed_until: dict[str, int] = {}
+    for task in started:
+        if _task_overlaps_leave(task, leave_windows):
+            missed_until[task.order_id] = min(
+                missed_until.get(task.order_id, task.end_tick), task.end_tick
+            )
+
+    for task in started:
+        missed_end = missed_until.get(task.order_id)
+        overlaps = _task_overlaps_leave(task, leave_windows)
+        if overlaps or (missed_end is not None and task.start_tick >= missed_end):
+            released_in_progress.append(task)
+            if overlaps and task.end_tick == missed_end:
+                leave_start = min(
+                    start
+                    for start, end in leave_tick_ranges(leave_windows, task.assigned_engineer)
+                    if start < task.end_tick and end > task.start_tick
+                )
+                worked_until = min(replan_start_tick, leave_start)
+                if worked_until > task.start_tick:
+                    interrupted.append(
+                        replace(
+                            task,
+                            end_tick=worked_until,
+                            duration_ticks=worked_until - task.start_tick,
+                        )
+                    )
+        elif task.end_tick <= freeze_end_tick:
             frozen_completed.append(task)
-        elif task.start_tick < replan_start_tick < task.end_tick:
-            if _task_overlaps_leave(task, disruption_dataset.leave_windows):
-                released_in_progress.append(task)
-            else:
-                frozen_in_progress.append(task)
+        elif task.end_tick > replan_start_tick:
+            frozen_in_progress.append(task)
 
     return FreezePartition(
         frozen_completed=tuple(frozen_completed),
         frozen_in_progress=tuple(frozen_in_progress),
         released_in_progress=tuple(released_in_progress),
+        interrupted=tuple(interrupted),
     )
 
 
-def interrupted_segments(
-    partition: FreezePartition, replan_start_tick: int
-) -> tuple[ScheduledTask, ...]:
-    """Return the part of each released task that was worked before the replan."""
-    return tuple(
-        replace(
-            task,
-            end_tick=replan_start_tick,
-            duration_ticks=replan_start_tick - task.start_tick,
-        )
-        for task in partition.released_in_progress
-    )
-
-
-def credited_progress_ticks(
-    partition: FreezePartition, replan_start_tick: int
-) -> dict[tuple[str, str, str], int]:
+def credited_progress_ticks(partition: FreezePartition) -> dict[tuple[str, str, str], int]:
     """Work already done on interrupted tasks, valid only for the same engineer."""
     return {
         (s.order_id, s.task_name, s.assigned_engineer): s.duration_ticks
-        for s in interrupted_segments(partition, replan_start_tick)
+        for s in partition.interrupted
     }
 
 
@@ -235,7 +251,7 @@ def solve_disruption_schedule(
         frozen_tasks=partition.all_frozen,
         min_unfrozen_start_tick=replan_start_tick,
         credited_ticks=(
-            credited_progress_ticks(partition, replan_start_tick) if resume_interrupted else None
+            credited_progress_ticks(partition) if resume_interrupted else None
         ),
     )
 
@@ -287,6 +303,7 @@ def export_management_summary_md(
     *,
     bottleneck_lines: Sequence[str] = (),
     recommendation_lines: Sequence[str] = (),
+    cause_lines: Sequence[str] = (),
     resume_plan: DisruptionPlanResult | None = None,
 ) -> Path:
     """Write a data-driven Markdown management summary comparing both scenarios."""
@@ -378,6 +395,7 @@ def export_management_summary_md(
         "## Order-by-Order Comparison",
         *table_lines,
         "",
+        *cause_lines,
         *resume_lines,
         "## Structural Single Points of Failure",
         *(spof_lines if spof_lines else ["- None detected."]),
