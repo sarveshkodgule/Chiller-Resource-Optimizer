@@ -11,6 +11,14 @@ const ORDER_COLORS = [
   "#4f46e5",
 ];
 
+const PHASE_LABELS = {
+  "Thermal Sizing": "Thermal",
+  "3D CAD Modeling": "CAD",
+  "Sheet Metal & Piping": "Piping",
+  "Electrical & PLC": "Elec",
+  "2D Manufacturing Drawings": "2D",
+};
+
 function formatDay(value) {
   return Number.isInteger(value) ? `${value}` : `${value}`;
 }
@@ -72,6 +80,7 @@ export default function GanttChart({
             {dueMap[orderId] ? ` (due D${dueMap[orderId]})` : ""}
           </span>
         ))}
+        <span className="legend-item">Dashed outline = secondary skill (slower)</span>
         {leaveWindows.length > 0 && (
           <span className="legend-item">
             <span className="legend-swatch leave-swatch" />
@@ -141,7 +150,7 @@ export default function GanttChart({
                     return (
                       <div
                         key={`${task.order_id}-${task.task_name}`}
-                        className="gantt-bar"
+                        className={`gantt-bar ${task.is_secondary_skill ? "gantt-bar-secondary" : ""}`}
                         style={{
                           left: `${left}%`,
                           width: `${Math.max(width, 1.0)}%`,
@@ -149,9 +158,8 @@ export default function GanttChart({
                         }}
                         title={`${task.order_id} — ${task.task_name}\n${eng.engineer_id} ${eng.name}\nDays ${rangeLabel} (${task.duration_days}d)\n${skillTier}`}
                       >
-                        <span>
-                          {task.order_id} · {task.task_name.split(" ")[0]} ({rangeLabel})
-                        </span>
+                        <span>{task.order_id.replace(/^ORD-/, "")}</span>
+                        <span>{PHASE_LABELS[task.task_name] || task.task_name}</span>
                       </div>
                     );
                   })}
@@ -171,9 +179,12 @@ export default function GanttChart({
       </div>
 
       <p className="gantt-caption">
-        Half-open working-day intervals <code>[Start, End)</code> — D1 covers <code>[0, 1)</code>, D2 covers <code>[1, 2)</code>.
+        Hover over a bar for details. In the table and CSV, days count elapsed time: start 0 is the
+        morning of Day 1, and end 4 is the end of Day 4.
       </p>
 
+      <details className="task-details">
+        <summary>Show all {tasks.length} task assignments</summary>
       <div className="table-scroll" style={{ marginTop: "14px" }}>
         <table>
           <thead>
@@ -210,6 +221,7 @@ export default function GanttChart({
           </tbody>
         </table>
       </div>
+      </details>
     </div>
   );
 }

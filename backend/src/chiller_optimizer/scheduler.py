@@ -13,6 +13,11 @@ Time representation (half-open intervals ``[start_tick, end_tick)``):
 Objective:
     Minimize ``sum(priority_weight[o] * tardiness_ticks[o])``
 which is exactly ``2 * sum(priority_weight[o] * tardiness_days[o])``.
+
+Tie-breaker:
+    Many schedules can share the same minimum tardiness. When that minimum is
+    proven, a second solve keeps it fixed and minimizes the sum of task end
+    ticks, which removes avoidable idle gaps. It never changes the objective.
 """
 
 from __future__ import annotations
@@ -57,6 +62,7 @@ class SolverConfig:
     time_limit_seconds: float = DEFAULT_TIME_LIMIT_SECONDS
     random_seed: int = DEFAULT_RANDOM_SEED
     num_search_workers: int = 1
+    remove_idle_gaps: bool = True
 
 
 def estimate_horizon_days(
@@ -370,7 +376,8 @@ def solve_schedule(
         model.Add(tardiness_var >= completion_var - due_tick)
         weighted_terms.append(order.priority_weight * tardiness_var)
 
-    model.Minimize(sum(weighted_terms))
+    weighted_tardiness = sum(weighted_terms)
+    model.Minimize(weighted_tardiness)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = cfg.time_limit_seconds
@@ -400,6 +407,21 @@ def solve_schedule(
             order_summaries=(),
             message=f"No valid schedule produced (solver status: {status.value}).",
         )
+
+    obj_ticks = int(round(solver.ObjectiveValue()))
+
+    if cfg.remove_idle_gaps and status == SolverStatus.OPTIMAL and weighted_terms:
+        model.Add(weighted_tardiness == obj_ticks)
+        model.Minimize(sum(task_end.values()))
+        for var in (*task_start.values(), *task_end.values()):
+            model.AddHint(var, solver.Value(var))
+        compact_solver = cp_model.CpSolver()
+        compact_solver.parameters.max_time_in_seconds = cfg.time_limit_seconds
+        compact_solver.parameters.random_seed = cfg.random_seed
+        compact_solver.parameters.num_search_workers = cfg.num_search_workers
+        if compact_solver.Solve(model) in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            solver = compact_solver
+        wall_time += float(compact_solver.WallTime())
 
     scheduled_tasks: list[ScheduledTask] = []
     for order in orders_dataset.orders:
@@ -460,7 +482,6 @@ def solve_schedule(
             )
         )
 
-    obj_ticks = int(round(solver.ObjectiveValue()))
     obj_days = obj_ticks / TICKS_PER_DAY
 
     logger.info(

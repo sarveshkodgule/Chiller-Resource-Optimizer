@@ -4,10 +4,28 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from chiller_optimizer.bottleneck import BottleneckRow, describe_single_points
 from chiller_optimizer.disruption_engine.comparator import ComparisonReport
 from chiller_optimizer.disruption_engine.impact import ImpactReport
 from chiller_optimizer.disruption_engine.mitigations import MitigationRecommendation
 from chiller_optimizer.disruption_engine.reoptimizer import ReoptimizationResult
+
+
+def bottleneck_table_lines(ranking: tuple[BottleneckRow, ...]) -> list[str]:
+    """Render the what-if bottleneck ranking as Markdown lines (empty if not run)."""
+    if not ranking:
+        return []
+    return [
+        "## Bottleneck Ranking (What If We Had One More?)",
+        "| Extra engineer like | Weighted tardiness | Improvement |",
+        "|---|---:|---:|",
+        *(
+            f"| {r.engineer_id} ({r.name}) | {r.weighted_tardiness_with_extra:g}d | "
+            f"{r.improvement_days:g}d |"
+            for r in ranking
+        ),
+        "",
+    ]
 
 
 class DisruptionReportGenerator:
@@ -19,6 +37,8 @@ class DisruptionReportGenerator:
         comparison: ComparisonReport,
         reopt: ReoptimizationResult,
         output_path: Path,
+        *,
+        bottleneck_ranking: tuple[BottleneckRow, ...] = (),
     ) -> Path:
         t_after = (
             f"{comparison.weighted_tardiness_after:g}d"
@@ -53,13 +73,21 @@ class DisruptionReportGenerator:
             f"- **Structural bottleneck skills:** {', '.join(comparison.bottleneck_skills) or 'None'}",
             f"- **Unassigned tasks:** {len(comparison.unassigned_tasks)}",
             "",
+            "## Single Points of Failure",
+            *(
+                [f"- {line}" for line in describe_single_points(comparison.single_point_tasks)]
+                or ["- None"]
+            ),
+            "",
+            *bottleneck_table_lines(bottleneck_ranking),
             "## Engineer Utilization (Excluding Leave)",
-            "| Engineer | Name | Baseline Days | Disruption Days | Available Days | Util Before | Util After |",
-            "|---|---|---:|---:|---:|---:|---:|",
+            "| Engineer | Name | Baseline Days | Baseline Available | Disruption Days | Disruption Available | Util Before | Util After |",
+            "|---|---|---:|---:|---:|---:|---:|---:|",
         ]
         for row in comparison.engineer_utilization:
             lines.append(
                 f"| {row.engineer_id} | {row.name} | {row.baseline_assigned_days:g} | "
+                f"{row.baseline_available_days:g} | "
                 f"{row.disruption_assigned_days:g} | {row.available_days:g} | "
                 f"{row.utilization_before_pct:.1f}% | {row.utilization_after_pct:.1f}% |"
             )

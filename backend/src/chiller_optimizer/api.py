@@ -6,7 +6,7 @@ import csv
 import io
 import json
 import os
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +17,13 @@ from pydantic import BaseModel, Field
 
 from chiller_optimizer import __version__
 from chiller_optimizer.assistant import AssistantToolchain, ManagementAssistant
+from chiller_optimizer.bottleneck import (
+    compute_utilization,
+    find_single_point_tasks,
+    primary_bottlenecks,
+    rank_bottlenecks,
+)
 from chiller_optimizer.data_loader import load_engineers, load_orders
-from chiller_optimizer.eligibility import get_eligible_engineers
 from chiller_optimizer.env_loader import load_env_file
 
 load_env_file()
@@ -45,6 +50,7 @@ from chiller_optimizer.models import (
     Order,
     OrdersDataset,
     ScheduledTask,
+    ScheduleResult,
 )
 from chiller_optimizer.scheduler import SolverConfig, solve_baseline_schedule
 
@@ -139,59 +145,28 @@ def _serialize_task(task: ScheduledTask) -> dict[str, Any]:
 
 
 def _compute_utilization_and_bottlenecks(
-    tasks: list[dict[str, Any]],
+    result: ScheduleResult,
     orders_ds: OrdersDataset,
     engineers_ds: EngineersDataset,
+    config: SolverConfig,
 ) -> dict[str, Any]:
-    """Compute guide-aligned utilization (%) and data-driven single-point-of-failure skills."""
-    makespan = max((float(t["end_day"]) for t in tasks), default=0.0)
-    utilization_rows: list[dict[str, Any]] = []
-    for eng in engineers_ds.engineers:
-        assigned = sum(
-            float(t["duration_days"])
-            for t in tasks
-            if t["assigned_engineer"] == eng.engineer_id
-        )
-        util_pct = round((assigned / makespan) * 100.0, 1) if makespan > 0 else 0.0
-        utilization_rows.append(
-            {
-                "engineer_id": eng.engineer_id,
-                "name": eng.name,
-                "assigned_days": round(assigned, 2),
-                "available_days": round(makespan, 2),
-                "utilization_pct": util_pct,
-                "primary_skills": list(eng.primary_skills),
-                "secondary_skills": list(eng.secondary_skills),
-            }
-        )
-
-    eng_name_map = {e.engineer_id: e.name for e in engineers_ds.engineers}
-    spof_skills: list[dict[str, Any]] = []
-    seen_spof: set[tuple[str, str, str]] = set()
-    for order in orders_ds.orders:
-        for skill in order.task_durations_days:
-            eligible = get_eligible_engineers(order, skill, engineers_ds)
-            if len(eligible) == 1:
-                only = eligible[0]
-                key = (order.order_id, skill, only.engineer_id)
-                if key not in seen_spof:
-                    seen_spof.add(key)
-                    spof_skills.append(
-                        {
-                            "order_id": order.order_id,
-                            "capacity_tr": order.capacity_tr,
-                            "skill": skill,
-                            "only_engineer_id": only.engineer_id,
-                            "only_engineer_name": eng_name_map.get(only.engineer_id, only.engineer_id),
-                        }
-                    )
-
-    highest = max(utilization_rows, key=lambda r: r["utilization_pct"], default=None)
+    """Compute utilization (%), what-if bottleneck ranking, and single points of failure."""
+    what_if_config = replace(config, remove_idle_gaps=False)
+    ranking = rank_bottlenecks(
+        engineers_ds,
+        float(result.objective_weighted_tardiness_days or 0.0),
+        lambda team: solve_baseline_schedule(orders_ds, team, what_if_config),
+    )
     return {
-        "measurement_window_days": round(makespan, 2),
-        "engineer_utilization": utilization_rows,
-        "primary_bottleneck": highest,
-        "single_point_of_failure_tasks": spof_skills,
+        "measurement_window_days": max((t.end_day for t in result.tasks), default=0.0),
+        "engineer_utilization": [
+            asdict(r) for r in compute_utilization(result.tasks, engineers_ds)
+        ],
+        "bottleneck_ranking": [asdict(r) for r in ranking],
+        "primary_bottleneck": [asdict(r) for r in primary_bottlenecks(ranking)],
+        "single_point_of_failure_tasks": [
+            asdict(p) for p in find_single_point_tasks(orders_ds, engineers_ds)
+        ],
     }
 
 
@@ -476,7 +451,7 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
         order_summaries = [asdict(s) for s in result.order_summaries]
         active = repo.get_active_schedule()
         analytics = (
-            _compute_utilization_and_bottlenecks(tasks, orders_ds, engineers_ds)
+            _compute_utilization_and_bottlenecks(result, orders_ds, engineers_ds, config)
             if result.has_solution
             else None
         )
@@ -741,6 +716,21 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
             config,
             run_simulations=req.run_mitigation_simulations,
         )
+        ranking = (
+            rank_bottlenecks(
+                state.engineers_dataset,
+                float(reopt.result.objective_weighted_tardiness_days or 0.0),
+                lambda team: ScheduleReoptimizer()
+                .reoptimize(
+                    baseline,
+                    replace(state, engineers_dataset=team),
+                    replace(config, remove_idle_gaps=False),
+                )
+                .result,
+            )
+            if req.run_mitigation_simulations and reopt.result.has_solution
+            else ()
+        )
         audit_dicts = [asdict(entry) for entry in event_manager.history]
         persisted_audit = repo.save_audit_entries(batch.scenario_id, audit_dicts)
         persisted_run = repo.save_run(
@@ -767,6 +757,9 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
             "baseline_weighted_tardiness_days": baseline.objective_weighted_tardiness_days,
             "secondary_skill_multiplier": state.engineers_dataset.secondary_skill_multiplier,
             "tasks": [_serialize_task(t) for t in reopt.result.tasks],
+            "message": reopt.result.message,
+            "order_summaries": [asdict(s) for s in reopt.result.order_summaries],
+            "bottleneck_ranking": [asdict(r) for r in ranking],
             "leave_windows": [asdict(lw) for lw in state.leave_windows],
             "engineers": [
                 {"engineer_id": e.engineer_id, "name": e.name}

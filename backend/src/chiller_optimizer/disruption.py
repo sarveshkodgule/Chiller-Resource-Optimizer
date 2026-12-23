@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 
+from chiller_optimizer.bottleneck import describe_single_points, find_single_point_tasks
 from chiller_optimizer.models import (
     TICKS_PER_DAY,
     DisruptionDataset,
@@ -249,6 +251,9 @@ def export_management_summary_md(
     engineers_dataset: EngineersDataset,
     disruption_dataset: DisruptionDataset,
     output_path: Path,
+    *,
+    bottleneck_lines: Sequence[str] = (),
+    recommendation_lines: Sequence[str] = (),
 ) -> Path:
     """Write a data-driven Markdown management summary comparing both scenarios."""
     d_res = disruption_plan.result
@@ -263,22 +268,13 @@ def export_management_summary_md(
         for o in disruption_dataset.added_orders
     ]
 
-    # Dynamically identify single-point-of-failure skills from engineer dataset.
-    spof_lines: list[str] = []
-    all_skills = sorted(
-        {s for e in engineers_dataset.engineers for s in e.primary_skills + e.secondary_skills}
-    )
-    for skill in all_skills:
-        qualified = [
-            e
-            for e in engineers_dataset.engineers
-            if skill in e.primary_skills or skill in e.secondary_skills
-        ]
-        if len(qualified) == 1:
-            sole = qualified[0]
-            spof_lines.append(
-                f"- **{skill}**: sole qualified engineer is **{sole.engineer_id} ({sole.name})**."
-            )
+    # Order-aware: catches limits such as thermal sizing above 200 TR.
+    spof_lines = [
+        f"- {line}"
+        for line in describe_single_points(
+            find_single_point_tasks(disruption_plan.merged_orders, engineers_dataset)
+        )
+    ]
 
     table_lines = [
         "| Order | Priority | Due Day | Baseline Done | Disruption Done | Slippage | Status |",
@@ -316,7 +312,8 @@ def export_management_summary_md(
         "In-progress tasks straddling the boundary are retained on their original engineer "
         f"if available ({len(disruption_plan.freeze_partition.frozen_in_progress)} tasks), "
         "or released for replanning if overlapping leave "
-        f"({len(disruption_plan.freeze_partition.released_in_progress)} tasks).",
+        f"({len(disruption_plan.freeze_partition.released_in_progress)} tasks). "
+        "A released task restarts from zero, so partial progress on it is not credited.",
         "",
         "## Objective Summary",
         f"- **Baseline (`{baseline_result.status.value}`):** Weighted tardiness = **{b_obj:g} days**.",
@@ -328,15 +325,11 @@ def export_management_summary_md(
         *table_lines,
         "",
         "## Structural Single Points of Failure",
-        *(spof_lines if spof_lines else ["- None detected in engineer skill matrix."]),
+        *(spof_lines if spof_lines else ["- None detected."]),
         "",
+        *bottleneck_lines,
         "## Mitigation Recommendations",
-        "1. **Cross-training:** Remove single points of failure identified above so leave or "
-        "rush orders do not stall entire queues.",
-        "2. **Selective overtime:** Apply targeted overtime on the tightest critical-path tasks "
-        "to pull back slipped high-priority orders.",
-        "3. **Subcontracting:** Temporarily outsource overload tasks for high-capacity or "
-        "specialized skills during leave windows.",
+        *(recommendation_lines or ["- Not evaluated."]),
         "",
     ]
 

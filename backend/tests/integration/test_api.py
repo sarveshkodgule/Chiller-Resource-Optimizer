@@ -150,7 +150,8 @@ class TestFastAPI(unittest.TestCase):
         self.assertEqual(disr.status_code, 200)
         d_json = disr.json()
         self.assertEqual(d_json["status"], "OPTIMAL")
-        self.assertEqual(d_json["objective_weighted_tardiness_days"], 30.0)
+        self.assertEqual(d_json["objective_weighted_tardiness_days"], 28.0)
+        self.assertEqual(len(d_json["order_summaries"]), 5)
         self.assertEqual(len(d_json["tasks"]), 25)
         self.assertEqual(len(d_json["audit_log"]), 2)
         self.assertEqual(len(self.client.get("/api/runs").json()["runs"]), 2)
@@ -226,7 +227,9 @@ class TestFastAPI(unittest.TestCase):
         self.assertEqual(p_json["status"], "OPTIMAL")
         self.assertEqual(p_json["objective_weighted_tardiness_days"], 12.5)
         self.assertFalse(p_json["diff_vs_active"]["has_active"])
-        self.assertIsNotNone(p_json["analytics"]["primary_bottleneck"])
+        self.assertEqual(
+            [r["engineer_id"] for r in p_json["analytics"]["primary_bottleneck"]], ["E1", "E3"]
+        )
         self.assertGreater(len(p_json["analytics"]["single_point_of_failure_tasks"]), 0)
 
         approve = self.client.post(

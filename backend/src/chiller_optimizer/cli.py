@@ -6,9 +6,19 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from chiller_optimizer import __version__
+from chiller_optimizer.bottleneck import (
+    BottleneckRow,
+    UtilizationRow,
+    compute_utilization,
+    describe_single_points,
+    find_single_point_tasks,
+    primary_bottlenecks,
+    rank_bottlenecks,
+)
 from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
 from chiller_optimizer.disruption_engine import (
     SUPPORTED_EVENT_TYPES,
@@ -17,10 +27,13 @@ from chiller_optimizer.disruption_engine import (
     ImpactAnalyzer,
     MitigationRecommendationEngine,
     PlanningDataUpdater,
+    PlanningState,
+    ReoptimizationResult,
     ScheduleComparator,
     ScheduleReoptimizer,
     load_event_batch,
 )
+from chiller_optimizer.disruption_engine.reporter import bottleneck_table_lines
 from chiller_optimizer.disruption import (
     export_comparison_csv,
     export_management_summary_md,
@@ -40,7 +53,7 @@ from chiller_optimizer.scheduler import (
     SolverConfig,
     solve_baseline_schedule,
 )
-from chiller_optimizer.visualization import export_gantt_html
+from chiller_optimizer.visualization import export_gantt_html, export_gantt_png
 
 logger = logging.getLogger("chiller_optimizer")
 
@@ -150,6 +163,29 @@ def _handle_diagnose_eligibility(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_analytics(
+    utilization: tuple[UtilizationRow, ...],
+    ranking: tuple[BottleneckRow, ...],
+    single_point_lines: list[str],
+) -> None:
+    print("Engineer utilization:")
+    for row in utilization:
+        print(
+            f"  {row.engineer_id} {row.name:<7} | {row.assigned_days:g}d of "
+            f"{row.available_days:g}d | {row.utilization_pct:.1f}%"
+        )
+    print("Bottleneck ranking (effect of one extra engineer):")
+    for row in ranking:
+        print(
+            f"  {row.engineer_id} {row.name:<7} | weighted tardiness "
+            f"{row.weighted_tardiness_with_extra:g}d | improvement {row.improvement_days:g}d"
+        )
+    top = ", ".join(f"{r.engineer_id} ({r.name})" for r in primary_bottlenecks(ranking))
+    print(f"Primary bottleneck: {top or 'none'}")
+    for line in single_point_lines:
+        print(f"Single point of failure: {line.replace('**', '')}")
+
+
 def _handle_solve(args: argparse.Namespace) -> int:
     orders_dataset = load_orders(Path(args.orders))
     engineers_dataset = load_engineers(Path(args.engineers))
@@ -166,9 +202,10 @@ def _handle_solve(args: argparse.Namespace) -> int:
         csv_path = output_dir / "scenario1_schedule.csv"
         metadata_path = output_dir / "scenario1_metadata.json"
         gantt_path = output_dir / "scenario1_gantt.html"
-        export_schedule_metadata(baseline_result, metadata_path)
+        png_path = output_dir / "scenario1_gantt.png"
 
         if not baseline_result.has_solution:
+            export_schedule_metadata(baseline_result, metadata_path)
             print(
                 f"ERROR: Solver returned status '{baseline_result.status.value}': "
                 f"{baseline_result.message}",
@@ -177,8 +214,33 @@ def _handle_solve(args: argparse.Namespace) -> int:
             print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
             return 2
 
+        what_if_config = replace(config, remove_idle_gaps=False)
+        utilization = compute_utilization(baseline_result.tasks, engineers_dataset)
+        ranking = rank_bottlenecks(
+            engineers_dataset,
+            float(baseline_result.objective_weighted_tardiness_days or 0.0),
+            lambda team: solve_baseline_schedule(orders_dataset, team, what_if_config),
+        )
+        single_points = find_single_point_tasks(orders_dataset, engineers_dataset)
+
+        export_schedule_metadata(
+            baseline_result,
+            metadata_path,
+            analytics={
+                "engineer_utilization": [asdict(r) for r in utilization],
+                "bottleneck_ranking": [asdict(r) for r in ranking],
+                "single_point_of_failure_tasks": [asdict(p) for p in single_points],
+            },
+        )
         export_schedule_csv(baseline_result, csv_path)
         export_gantt_html(baseline_result, orders_dataset, engineers_dataset, gantt_path)
+        export_gantt_png(
+            baseline_result,
+            orders_dataset,
+            engineers_dataset,
+            png_path,
+            title="Scenario 1: baseline schedule",
+        )
 
         print(
             f"Solved scenario='baseline' | status={baseline_result.status.value} | "
@@ -189,6 +251,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
         print(f"  Schedule CSV : {csv_path}")
         print(f"  Metadata JSON: {metadata_path}")
         print(f"  Gantt HTML   : {gantt_path}")
+        print(f"  Gantt PNG    : {png_path}")
         for summary in baseline_result.order_summaries:
             print(
                 f"  {summary.order_id} | due={summary.due_day} | "
@@ -196,6 +259,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
                 f"tardiness={summary.tardiness_days:g}d | "
                 f"weighted={summary.weighted_tardiness_days:g}d"
             )
+        _print_analytics(utilization, ranking, describe_single_points(single_points))
         return 0
 
     if not baseline_result.has_solution:
@@ -228,9 +292,10 @@ def _handle_solve(args: argparse.Namespace) -> int:
     comparison_path = output_dir / "scenario_comparison.csv"
     summary_path = output_dir / "management_summary.md"
 
-    export_schedule_metadata(plan.result, metadata_path)
+    png_path = output_dir / "scenario2_gantt.png"
 
     if not plan.result.has_solution:
+        export_schedule_metadata(plan.result, metadata_path)
         print(
             f"ERROR: Disruption solver returned status '{plan.result.status.value}': "
             f"{plan.result.message}",
@@ -239,6 +304,49 @@ def _handle_solve(args: argparse.Namespace) -> int:
         print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
         return 2
 
+    what_if_config = replace(config, remove_idle_gaps=False)
+    leave_windows = disruption_dataset.leave_windows
+    utilization = compute_utilization(plan.result.tasks, engineers_dataset, leave_windows)
+    ranking = rank_bottlenecks(
+        engineers_dataset,
+        float(plan.result.objective_weighted_tardiness_days or 0.0),
+        lambda team: solve_disruption_schedule(
+            baseline_result, orders_dataset, team, disruption_dataset, what_if_config
+        ).result,
+    )
+    single_points = find_single_point_tasks(plan.merged_orders, engineers_dataset)
+    reopt = ReoptimizationResult(
+        scenario_id=disruption_dataset.scenario,
+        state=PlanningState(
+            scenario_id=disruption_dataset.scenario,
+            cutoff_day=disruption_dataset.replan_start_day,
+            freeze_completed_through_day=disruption_dataset.freeze_completed_through_day,
+            orders_dataset=plan.merged_orders,
+            engineers_dataset=engineers_dataset,
+            leave_windows=leave_windows,
+            applied_events=(),
+        ),
+        freeze_partition=plan.freeze_partition,
+        result=plan.result,
+        comparisons=plan.comparisons,
+        audit_history=(),
+    )
+    recommendations = MitigationRecommendationEngine().evaluate(
+        baseline_result,
+        reopt,
+        ScheduleComparator().compare(baseline_result, reopt),
+        config,
+    )
+
+    export_schedule_metadata(
+        plan.result,
+        metadata_path,
+        analytics={
+            "engineer_utilization": [asdict(r) for r in utilization],
+            "bottleneck_ranking": [asdict(r) for r in ranking],
+            "single_point_of_failure_tasks": [asdict(p) for p in single_points],
+        },
+    )
     export_schedule_csv(plan.result, csv_path)
     export_comparison_csv(plan.comparisons, comparison_path)
     export_management_summary_md(
@@ -247,6 +355,21 @@ def _handle_solve(args: argparse.Namespace) -> int:
         engineers_dataset,
         disruption_dataset,
         summary_path,
+        bottleneck_lines=bottleneck_table_lines(ranking),
+        recommendation_lines=[
+            f"{i}. **{rec.proposed_action}** ({rec.category}). {rec.expected_benefit} "
+            f"{rec.potential_downside}"
+            for i, rec in enumerate(recommendations, start=1)
+        ],
+    )
+    export_gantt_png(
+        plan.result,
+        plan.merged_orders,
+        engineers_dataset,
+        png_path,
+        title="Scenario 2: Day 3 replan",
+        leave_windows=leave_windows,
+        replan_boundary_day=float(disruption_dataset.replan_start_day - 1),
     )
     export_gantt_html(
         plan.result,
@@ -269,6 +392,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
     print(f"  Comparison CSV : {comparison_path}")
     print(f"  Summary MD     : {summary_path}")
     print(f"  Gantt HTML     : {gantt_path}")
+    print(f"  Gantt PNG      : {png_path}")
     for comp in plan.comparisons:
         slip_txt = f"{comp.slippage_days:+g}d" if comp.slippage_days is not None else "NEW"
         print(
@@ -276,6 +400,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
             f"completion={comp.disruption_completion_day:g} | "
             f"slippage={slip_txt} | status={comp.status}"
         )
+    _print_analytics(utilization, ranking, describe_single_points(single_points))
     return 0
 
 
@@ -435,11 +560,21 @@ def _handle_disrupt(args: argparse.Namespace) -> int:
         config,
         run_simulations=not args.skip_mitigation_sims,
     )
+    ranking: tuple[BottleneckRow, ...] = ()
+    if not args.skip_mitigation_sims:
+        what_if_config = replace(config, remove_idle_gaps=False)
+        ranking = rank_bottlenecks(
+            state.engineers_dataset,
+            float(reopt.result.objective_weighted_tardiness_days or 0.0),
+            lambda team: ScheduleReoptimizer()
+            .reoptimize(baseline_result, replace(state, engineers_dataset=team), what_if_config)
+            .result,
+        )
     reporter = DisruptionReportGenerator()
 
     export_schedule_csv(reopt.result, csv_path)
     export_comparison_csv(reopt.comparisons, comparison_path)
-    reporter.export_impact_report_md(impact, comparison_report, reopt, impact_path)
+    reporter.export_impact_report_md(impact, comparison_report, reopt, impact_path, bottleneck_ranking=ranking)
     reporter.export_recommendations_md(prefix, recommendations, recs_path)
     export_gantt_html(
         reopt.result,

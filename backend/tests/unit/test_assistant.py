@@ -23,6 +23,19 @@ class TestManagementAssistant(unittest.TestCase):
         s2_batch = json.loads((DATA_DIR / "events_scenario2.json").read_text(encoding="utf-8"))
         self.s2_events = s2_batch["events"]
 
+    def test_bottleneck_question_uses_what_if_ranking(self) -> None:
+        toolchain = AssistantToolchain(self.orders_ds, self.engineers_ds)
+        reply = ManagementAssistant().ask(
+            "What is the main bottleneck?",
+            self.orders_ds,
+            toolchain,
+            api_key="",
+            groq_api_key="",
+        )
+        self.assertEqual(reply.tool_name, "explain_bottleneck")
+        self.assertIn("E1 Anil and E3 Rohan", reply.answer)
+        self.assertIn("12.5d to 7.5d", reply.answer)
+
     def test_explain_order_delay_found_and_not_found(self) -> None:
         chain = AssistantToolchain(self.orders_ds, self.engineers_ds, events=self.s2_events)
         found = chain.explain_order_delay("ORD-103")
@@ -70,7 +83,7 @@ class TestManagementAssistant(unittest.TestCase):
         s2_res = s2_chain.explain_schedule_changes()
         self.assertTrue(s2_res["has_disruption"])
         self.assertEqual(s2_res["weighted_tardiness_before"], 12.5)
-        self.assertEqual(s2_res["weighted_tardiness_after"], 30.0)
+        self.assertEqual(s2_res["weighted_tardiness_after"], 28.0)
 
     def test_explain_infeasibility(self) -> None:
         chain = AssistantToolchain(self.orders_ds, self.engineers_ds)

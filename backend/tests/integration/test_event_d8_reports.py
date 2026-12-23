@@ -62,6 +62,17 @@ class TestMitigationsAndReportsPhaseD8(unittest.TestCase):
                 places=6,
             )
 
+    def test_thermal_backup_is_recommended_and_best_option_comes_first(self) -> None:
+        recs = MitigationRecommendationEngine().evaluate(
+            self.baseline, self.reopt, self.comparison, self.cfg, run_simulations=True
+        )
+        deltas = [r.delta_vs_disruption_days for r in recs]
+        self.assertEqual(deltas, sorted(deltas))
+        thermal = next(r for r in recs if r.affected_target == "skill:Thermal Sizing")
+        self.assertEqual(thermal.delta_vs_disruption_days, -9.0)
+        training = next(r for r in recs if r.category == "CROSS_TRAINING")
+        self.assertNotIn("E5", training.affected_target)
+
     def test_unsimulated_mitigations_labeled_not_simulated(self) -> None:
         recs = MitigationRecommendationEngine().evaluate(
             self.baseline, self.reopt, self.comparison, self.cfg, run_simulations=False

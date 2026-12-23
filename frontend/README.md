@@ -3,10 +3,10 @@
 Interactive dashboard consuming the FastAPI backend (`../backend/src/chiller_optimizer/api.py`) and MongoDB persistence layer.
 
 ## Features
-- **Overview & Baseline:** KPI cards, solver status, order completion table, and interactive engineer-by-day Gantt chart (half-open `[Start_Day, End_Day)` bars with hover details).
-- **Orders & Engineers:** Dynamic tables loaded from FastAPI + forms to add new orders and engineers (persisted in MongoDB).
-- **Disruption Simulator:** JSON event editor covering all 30 atomic event types, quick-load Scenario 2 preset, optional CP-SAT mitigation simulation toggle, leave-shaded Gantt chart, order comparison, utilization table, simulation-backed mitigation cards, and event audit log.
-- **Run History (MongoDB):** Lists persisted schedule runs and event audit logs.
+- **Schedule:** Gantt chart, utilization, bottleneck ranking, order summary, approval, and CSV export. Switch between the baseline draft and the approved schedule.
+- **Disruptions:** Describe events in plain English or JSON, re-optimize, then compare orders and simulated mitigations.
+- **Assistant:** Ask about delays, bottlenecks, workload, or mitigations. Answers come from solver results.
+- **Data & History:** View and add orders and engineers; see past runs and the audit log.
 
 ## Run Locally (PowerShell)
 ```powershell
