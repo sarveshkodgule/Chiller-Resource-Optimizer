@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pandas as pd
@@ -106,6 +106,30 @@ def partition_baseline_tasks(
     )
 
 
+def interrupted_segments(
+    partition: FreezePartition, replan_start_tick: int
+) -> tuple[ScheduledTask, ...]:
+    """Return the part of each released task that was worked before the replan."""
+    return tuple(
+        replace(
+            task,
+            end_tick=replan_start_tick,
+            duration_ticks=replan_start_tick - task.start_tick,
+        )
+        for task in partition.released_in_progress
+    )
+
+
+def credited_progress_ticks(
+    partition: FreezePartition, replan_start_tick: int
+) -> dict[tuple[str, str, str], int]:
+    """Work already done on interrupted tasks, valid only for the same engineer."""
+    return {
+        (s.order_id, s.task_name, s.assigned_engineer): s.duration_ticks
+        for s in interrupted_segments(partition, replan_start_tick)
+    }
+
+
 def merge_orders_with_disruption(
     orders_dataset: OrdersDataset,
     disruption_dataset: DisruptionDataset,
@@ -185,8 +209,14 @@ def solve_disruption_schedule(
     engineers_dataset: EngineersDataset,
     disruption_dataset: DisruptionDataset,
     config: SolverConfig | None = None,
+    *,
+    resume_interrupted: bool = False,
 ) -> DisruptionPlanResult:
-    """Freeze completed/retained work and reoptimize remaining tasks after disruption."""
+    """Freeze completed/retained work and reoptimize remaining tasks after disruption.
+
+    By default a task interrupted by leave restarts from zero. With
+    ``resume_interrupted`` the same engineer only has to finish the remainder.
+    """
     if not baseline_result.has_solution:
         raise ValueError(
             "Cannot replan from a baseline result without a valid solution "
@@ -204,6 +234,9 @@ def solve_disruption_schedule(
         leave_windows=disruption_dataset.leave_windows,
         frozen_tasks=partition.all_frozen,
         min_unfrozen_start_tick=replan_start_tick,
+        credited_ticks=(
+            credited_progress_ticks(partition, replan_start_tick) if resume_interrupted else None
+        ),
     )
 
     comparisons = (
@@ -254,6 +287,7 @@ def export_management_summary_md(
     *,
     bottleneck_lines: Sequence[str] = (),
     recommendation_lines: Sequence[str] = (),
+    resume_plan: DisruptionPlanResult | None = None,
 ) -> Path:
     """Write a data-driven Markdown management summary comparing both scenarios."""
     d_res = disruption_plan.result
@@ -296,6 +330,26 @@ def export_management_summary_md(
     slipped_orders = [c.order_id for c in disruption_plan.comparisons if c.status == "SLIPPED"]
     slipped_text = ", ".join(slipped_orders) if slipped_orders else "None"
 
+    resume_lines: list[str] = []
+    if resume_plan is not None and resume_plan.result.has_solution:
+        resumed = {s.order_id: s for s in resume_plan.result.order_summaries}
+        r_obj = resume_plan.result.objective_weighted_tardiness_days
+        resume_lines = [
+            "## If Interrupted Work Can Be Resumed",
+            "The plan above restarts interrupted work from zero. If the same engineer can "
+            f"continue where they stopped, weighted tardiness is **{r_obj:g}d** "
+            f"instead of {d_obj_text}.",
+            "",
+            "| Order | Done (restart) | Done (resume) |",
+            "|---|---:|---:|",
+            *(
+                f"| {s.order_id} | {s.completion_day:g} | "
+                f"{resumed[s.order_id].completion_day:g} |"
+                for s in d_res.order_summaries
+            ),
+            "",
+        ]
+
     lines = [
         "# Scenario 1 vs Scenario 2 — Management Summary",
         "",
@@ -324,6 +378,7 @@ def export_management_summary_md(
         "## Order-by-Order Comparison",
         *table_lines,
         "",
+        *resume_lines,
         "## Structural Single Points of Failure",
         *(spof_lines if spof_lines else ["- None detected."]),
         "",

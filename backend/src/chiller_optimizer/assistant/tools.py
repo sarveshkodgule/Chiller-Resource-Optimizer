@@ -27,7 +27,7 @@ from chiller_optimizer.disruption_engine import (
 from chiller_optimizer.disruption_engine.events import EventValidationError
 from chiller_optimizer.disruption_engine.validator import EventValidator
 from chiller_optimizer.models import EngineersDataset, OrdersDataset, ScheduleResult
-from chiller_optimizer.scheduler import SolverConfig, solve_baseline_schedule
+from chiller_optimizer.scheduler import SolverConfig, solve_baseline_schedule, what_if_config
 
 
 class AssistantToolchain:
@@ -137,7 +137,7 @@ class AssistantToolchain:
         active = reopt.result if reopt is not None else baseline
         if not active.has_solution:
             return {"solver_status": active.status.value, "ranking": [], "primary": []}
-        config = replace(self._config, remove_idle_gaps=False)
+        config = what_if_config(self._config)
         orders = reopt.state.orders_dataset if reopt is not None else self._orders_ds
         team = reopt.state.engineers_dataset if reopt is not None else self._engineers_ds
         cancelled = reopt.state.cancelled_order_ids if reopt is not None else frozenset()

@@ -111,6 +111,7 @@ class PlanningState:
     engineer_latest_end_ticks: dict[str, int] | None = None
     approved_overtime: tuple[OvertimeApproval, ...] = ()
     resource_costs_per_day: dict[str, float] | None = None
+    resume_interrupted: bool = False
 
 
 def _find_order_index(orders: list[Order], order_id: str, event_id: str) -> int:

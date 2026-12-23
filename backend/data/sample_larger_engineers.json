@@ -1,0 +1,91 @@
+{
+  "secondary_skill_multiplier": 1.25,
+  "engineers": [
+    {
+      "engineer_id": "E1",
+      "name": "Anil",
+      "primary_skills": [
+        "Thermal Sizing"
+      ],
+      "secondary_skills": [],
+      "max_capacity_tr_by_skill": {},
+      "notes": "Single point of failure for Thermal Sizing on orders >200 TR."
+    },
+    {
+      "engineer_id": "E2",
+      "name": "Priya",
+      "primary_skills": [
+        "3D CAD Modeling",
+        "Sheet Metal & Piping"
+      ],
+      "secondary_skills": [
+        "2D Manufacturing Drawings"
+      ],
+      "max_capacity_tr_by_skill": {},
+      "notes": "Secondary skill 2D Manufacturing Drawings at 1.25x duration."
+    },
+    {
+      "engineer_id": "E3",
+      "name": "Rohan",
+      "primary_skills": [
+        "3D CAD Modeling",
+        "Sheet Metal & Piping"
+      ],
+      "secondary_skills": [
+        "Thermal Sizing"
+      ],
+      "max_capacity_tr_by_skill": {
+        "Thermal Sizing": 200
+      },
+      "notes": "Secondary skill Thermal Sizing at 1.25x duration, restricted to chillers <=200 TR."
+    },
+    {
+      "engineer_id": "E4",
+      "name": "Sneha",
+      "primary_skills": [
+        "2D Manufacturing Drawings"
+      ],
+      "secondary_skills": [
+        "Sheet Metal & Piping"
+      ],
+      "max_capacity_tr_by_skill": {},
+      "notes": "Secondary skill Sheet Metal & Piping at 1.25x duration."
+    },
+    {
+      "engineer_id": "E5",
+      "name": "Vikram",
+      "primary_skills": [
+        "Electrical & PLC"
+      ],
+      "secondary_skills": [],
+      "max_capacity_tr_by_skill": {},
+      "notes": "Single point of failure for Electrical & PLC."
+    },
+    {
+      "engineer_id": "E6",
+      "name": "Meera",
+      "primary_skills": [
+        "Thermal Sizing"
+      ],
+      "secondary_skills": [
+        "3D CAD Modeling"
+      ],
+      "max_capacity_tr_by_skill": {
+        "Thermal Sizing": 300
+      },
+      "notes": "Thermal sizing up to 300 TR."
+    },
+    {
+      "engineer_id": "E7",
+      "name": "Arjun",
+      "primary_skills": [
+        "Electrical & PLC"
+      ],
+      "secondary_skills": [
+        "2D Manufacturing Drawings"
+      ],
+      "max_capacity_tr_by_skill": {},
+      "notes": ""
+    }
+  ]
+}

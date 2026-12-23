@@ -27,7 +27,8 @@ from chiller_optimizer.data_loader import load_engineers, load_orders
 from chiller_optimizer.env_loader import load_env_file
 
 load_env_file()
-from chiller_optimizer.db import MongoRepository
+from chiller_optimizer.db import InMemoryRepository, MongoRepository, create_repository
+from chiller_optimizer.disruption import interrupted_segments
 from chiller_optimizer.disruption_engine import (
     SUPPORTED_EVENT_TYPES,
     EventManager,
@@ -45,6 +46,7 @@ from chiller_optimizer.duration import days_to_ticks
 from chiller_optimizer.models import (
     CANONICAL_SKILLS,
     CANONICAL_SKILL_SET,
+    TICKS_PER_DAY,
     Engineer,
     EngineersDataset,
     Order,
@@ -52,13 +54,27 @@ from chiller_optimizer.models import (
     ScheduledTask,
     ScheduleResult,
 )
-from chiller_optimizer.scheduler import SolverConfig, solve_baseline_schedule
+from chiller_optimizer.scheduler import SolverConfig, solve_baseline_schedule, what_if_config
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = BACKEND_ROOT / "data"
 ORDERS_PATH = DATA_DIR / "orders.json"
 ENGINEERS_PATH = DATA_DIR / "engineers.json"
 SCENARIO2_EVENTS_PATH = DATA_DIR / "events_scenario2.json"
+
+# Sample datasets that can be loaded from the web UI: name -> (label, orders, engineers).
+SAMPLES: dict[str, tuple[str, Path, Path]] = {
+    "assignment": ("Assignment data (4 orders)", ORDERS_PATH, ENGINEERS_PATH),
+    "larger": (
+        "Larger example (8 orders)",
+        DATA_DIR / "sample_larger_orders.json",
+        DATA_DIR / "sample_larger_engineers.json",
+    ),
+}
+
+WEB_TIME_LIMIT_SECONDS = 10.0
+
+Repository = MongoRepository | InMemoryRepository
 
 DEFAULT_CORS_ORIGINS = [
     "http://localhost:5173",
@@ -87,7 +103,7 @@ class EngineerCreateRequest(BaseModel):
 
 class SolveBaselineRequest(BaseModel):
     horizon_days: int | None = Field(default=None, gt=0)
-    time_limit_seconds: float = Field(default=30.0, gt=0)
+    time_limit_seconds: float = Field(default=WEB_TIME_LIMIT_SECONDS, gt=0)
     random_seed: int = 42
 
 
@@ -97,8 +113,9 @@ class DisruptionRequest(BaseModel):
     description: str = ""
     events: list[dict[str, Any]]
     run_mitigation_simulations: bool = True
+    resume_interrupted: bool = False
     horizon_days: int | None = Field(default=None, gt=0)
-    time_limit_seconds: float = Field(default=30.0, gt=0)
+    time_limit_seconds: float = Field(default=WEB_TIME_LIMIT_SECONDS, gt=0)
     random_seed: int = 42
 
 
@@ -127,6 +144,7 @@ class ApproveScheduleRequest(BaseModel):
     engineers: list[dict[str, Any]] = Field(default_factory=list)
     orders: list[dict[str, Any]] = Field(default_factory=list)
     leave_windows: list[dict[str, Any]] = Field(default_factory=list)
+    interrupted_segments: list[dict[str, Any]] = Field(default_factory=list)
     cutoff_day: int | None = None
     approved_by: str = Field(default="Manager", min_length=1)
     approval_note: str = ""
@@ -151,11 +169,17 @@ def _compute_utilization_and_bottlenecks(
     config: SolverConfig,
 ) -> dict[str, Any]:
     """Compute utilization (%), what-if bottleneck ranking, and single points of failure."""
-    what_if_config = replace(config, remove_idle_gaps=False)
-    ranking = rank_bottlenecks(
-        engineers_ds,
-        float(result.objective_weighted_tardiness_days or 0.0),
-        lambda team: solve_baseline_schedule(orders_ds, team, what_if_config),
+    fast_config = what_if_config(config)
+    # Improvements are only comparable when the current plan is a proven optimum,
+    # and there is nothing to improve when no order is late.
+    ranking = (
+        rank_bottlenecks(
+            engineers_ds,
+            float(result.objective_weighted_tardiness_days or 0.0),
+            lambda team: solve_baseline_schedule(orders_ds, team, fast_config),
+        )
+        if result.status.value == "OPTIMAL" and result.objective_weighted_tardiness_days
+        else ()
     )
     return {
         "measurement_window_days": max((t.end_day for t in result.tasks), default=0.0),
@@ -243,7 +267,7 @@ def _compute_schedule_diff(
     }
 
 
-def _load_current_datasets(repo: MongoRepository) -> tuple[OrdersDataset, EngineersDataset]:
+def _load_current_datasets(repo: Repository) -> tuple[OrdersDataset, EngineersDataset]:
     base_orders = load_orders(ORDERS_PATH)
     base_engineers = load_engineers(ENGINEERS_PATH)
     repo.seed_if_empty(base_orders, base_engineers)
@@ -271,7 +295,69 @@ def _load_current_datasets(repo: MongoRepository) -> tuple[OrdersDataset, Engine
     return orders_ds, engineers_ds
 
 
-def create_app(repository: MongoRepository | None = None) -> FastAPI:
+def _build_order(req: OrderCreateRequest) -> Order:
+    unknown = [s for s in req.task_durations_days if s not in CANONICAL_SKILL_SET]
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown skill '{unknown[0]}'. Valid skills: {list(CANONICAL_SKILLS)}.",
+        )
+    missing = [s for s in CANONICAL_SKILLS if s not in req.task_durations_days]
+    if missing:
+        raise HTTPException(
+            status_code=400, detail=f"Missing required task durations for: {missing}."
+        )
+    durations: dict[str, float] = {}
+    for skill in CANONICAL_SKILLS:
+        days = float(req.task_durations_days[skill])
+        try:
+            days_to_ticks(days)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if days <= 0:
+            raise HTTPException(status_code=400, detail=f"'{skill}' must be longer than 0 days.")
+        durations[skill] = days
+    return Order(
+        order_id=req.order_id.strip(),
+        chiller_type=req.chiller_type.strip(),
+        capacity_tr=req.capacity_tr,
+        priority_weight=req.priority_weight,
+        due_day=req.due_day,
+        task_durations_days=durations,
+    )
+
+
+def _build_engineer(req: EngineerCreateRequest) -> Engineer:
+    if not req.primary_skills and not req.secondary_skills:
+        raise HTTPException(
+            status_code=400,
+            detail="Engineer must have at least one primary or secondary skill.",
+        )
+    for skill in [*req.primary_skills, *req.secondary_skills, *req.max_capacity_tr_by_skill]:
+        if skill not in CANONICAL_SKILL_SET:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown skill '{skill}'. Valid skills: {list(CANONICAL_SKILLS)}.",
+            )
+    overlap = set(req.primary_skills) & set(req.secondary_skills)
+    if overlap:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Skills cannot be both primary and secondary: {sorted(overlap)}.",
+        )
+    if any(limit <= 0 for limit in req.max_capacity_tr_by_skill.values()):
+        raise HTTPException(status_code=400, detail="TR limits must be greater than 0.")
+    return Engineer(
+        engineer_id=req.engineer_id.strip(),
+        name=req.name.strip(),
+        primary_skills=tuple(req.primary_skills),
+        secondary_skills=tuple(req.secondary_skills),
+        max_capacity_tr_by_skill=dict(req.max_capacity_tr_by_skill),
+        notes=req.notes,
+    )
+
+
+def create_app(repository: Repository | None = None) -> FastAPI:
     app = FastAPI(
         title="Chiller Resource Optimizer API",
         version=__version__,
@@ -295,14 +381,14 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    repo = repository or MongoRepository()
+    repo = repository or create_repository()
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return {
             "status": "ok",
             "version": __version__,
-            "mongodb": "connected" if repo.ping() else "disconnected",
+            "mongodb": repo.storage_label,
             "mongodb_db": repo.db_name,
             "supported_event_count": len(SUPPORTED_EVENT_TYPES),
         }
@@ -337,35 +423,7 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
                 detail=f"Order '{req.order_id}' already exists.",
             )
 
-        for skill in req.task_durations_days:
-            if skill not in CANONICAL_SKILL_SET:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Unknown skill '{skill}'. Valid skills: {list(CANONICAL_SKILLS)}.",
-                )
-        missing = [s for s in CANONICAL_SKILLS if s not in req.task_durations_days]
-        if missing:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Missing required task durations for: {missing}.",
-            )
-        normalized_durations: dict[str, float] = {}
-        for skill in CANONICAL_SKILLS:
-            val = float(req.task_durations_days[skill])
-            try:
-                days_to_ticks(val)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            normalized_durations[skill] = val
-
-        order = Order(
-            order_id=req.order_id.strip(),
-            chiller_type=req.chiller_type.strip(),
-            capacity_tr=req.capacity_tr,
-            priority_weight=req.priority_weight,
-            due_day=req.due_day,
-            task_durations_days=normalized_durations,
-        )
+        order = _build_order(req)
         persisted = repo.upsert_order(order)
         if not persisted:
             raise HTTPException(
@@ -397,31 +455,7 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
                 status_code=409,
                 detail=f"Engineer '{req.engineer_id}' already exists.",
             )
-        if not req.primary_skills and not req.secondary_skills:
-            raise HTTPException(
-                status_code=400,
-                detail="Engineer must have at least one primary or secondary skill.",
-            )
-        for skill in req.primary_skills + req.secondary_skills:
-            if skill not in CANONICAL_SKILL_SET:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Unknown skill '{skill}'. Valid skills: {list(CANONICAL_SKILLS)}.",
-                )
-        overlap = set(req.primary_skills) & set(req.secondary_skills)
-        if overlap:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Skills cannot be both primary and secondary: {sorted(overlap)}.",
-            )
-        engineer = Engineer(
-            engineer_id=req.engineer_id.strip(),
-            name=req.name.strip(),
-            primary_skills=tuple(req.primary_skills),
-            secondary_skills=tuple(req.secondary_skills),
-            max_capacity_tr_by_skill=dict(req.max_capacity_tr_by_skill),
-            notes=req.notes,
-        )
+        engineer = _build_engineer(req)
         persisted = repo.upsert_engineer(engineer)
         if not persisted:
             raise HTTPException(
@@ -437,15 +471,75 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
             "persisted": True,
         }
 
+    def require_existing(item_id: str, ids: set[str], kind: str) -> None:
+        if item_id not in ids:
+            raise HTTPException(status_code=404, detail=f"{kind} '{item_id}' does not exist.")
+
+    def require_saved(saved: bool) -> None:
+        if not saved:
+            raise HTTPException(status_code=503, detail="MongoDB is not connected.")
+
+    @app.put("/api/orders/{order_id}")
+    def update_order(order_id: str, req: OrderCreateRequest) -> dict[str, Any]:
+        orders_ds, _ = _load_current_datasets(repo)
+        require_existing(order_id, {o.order_id for o in orders_ds.orders}, "Order")
+        order = _build_order(req.model_copy(update={"order_id": order_id}))
+        require_saved(repo.upsert_order(order))
+        return {"order": asdict(order), "persisted": True}
+
+    @app.delete("/api/orders/{order_id}")
+    def delete_order(order_id: str) -> dict[str, Any]:
+        orders_ds, _ = _load_current_datasets(repo)
+        ids = {o.order_id for o in orders_ds.orders}
+        require_existing(order_id, ids, "Order")
+        if len(ids) == 1:
+            raise HTTPException(status_code=409, detail="At least one order is needed.")
+        require_saved(repo.delete_order(order_id))
+        return {"deleted": order_id}
+
+    @app.put("/api/engineers/{engineer_id}")
+    def update_engineer(engineer_id: str, req: EngineerCreateRequest) -> dict[str, Any]:
+        _, engineers_ds = _load_current_datasets(repo)
+        require_existing(engineer_id, {e.engineer_id for e in engineers_ds.engineers}, "Engineer")
+        engineer = _build_engineer(req.model_copy(update={"engineer_id": engineer_id}))
+        require_saved(repo.upsert_engineer(engineer))
+        return {"engineer": asdict(engineer), "persisted": True}
+
+    @app.delete("/api/engineers/{engineer_id}")
+    def delete_engineer(engineer_id: str) -> dict[str, Any]:
+        _, engineers_ds = _load_current_datasets(repo)
+        ids = {e.engineer_id for e in engineers_ds.engineers}
+        require_existing(engineer_id, ids, "Engineer")
+        if len(ids) == 1:
+            raise HTTPException(status_code=409, detail="At least one engineer is needed.")
+        require_saved(repo.delete_engineer(engineer_id))
+        return {"deleted": engineer_id}
+
+    @app.get("/api/samples")
+    def list_samples() -> dict[str, Any]:
+        return {"samples": [{"name": n, "label": s[0]} for n, s in SAMPLES.items()]}
+
+    @app.post("/api/samples/{name}/load")
+    def load_sample(name: str) -> dict[str, Any]:
+        """Replace all current orders and engineers with a sample dataset."""
+        if name not in SAMPLES:
+            raise HTTPException(status_code=404, detail=f"Unknown sample '{name}'.")
+        _, orders_path, engineers_path = SAMPLES[name]
+        orders = load_orders(orders_path).orders
+        engineers = load_engineers(engineers_path).engineers
+        _load_current_datasets(repo)
+        require_saved(repo.replace_data(orders, engineers))
+        return {"loaded": name, "orders": len(orders), "engineers": len(engineers)}
+
     @app.get("/api/schedule/active")
     def get_active_schedule() -> dict[str, Any]:
         active = repo.get_active_schedule()
-        return {"active": active, "mongodb": "connected" if repo.ping() else "disconnected"}
+        return {"active": active, "mongodb": repo.storage_label}
 
     @app.get("/api/schedule/auto-preview")
     def get_auto_preview_schedule() -> dict[str, Any]:
         orders_ds, engineers_ds = _load_current_datasets(repo)
-        config = SolverConfig()
+        config = SolverConfig(time_limit_seconds=WEB_TIME_LIMIT_SECONDS)
         result = solve_baseline_schedule(orders_ds, engineers_ds, config)
         tasks = [_serialize_task(t) for t in result.tasks]
         order_summaries = [asdict(s) for s in result.order_summaries]
@@ -504,6 +598,7 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
                 "engineers": req.engineers,
                 "orders": req.orders,
                 "leave_windows": req.leave_windows,
+                "interrupted_segments": req.interrupted_segments,
                 "cutoff_day": req.cutoff_day,
                 "approved_by": req.approved_by.strip(),
                 "approval_note": req.approval_note.strip(),
@@ -701,12 +796,30 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
         except EventValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        state = replace(state, resume_interrupted=req.resume_interrupted)
         reopt = ScheduleReoptimizer().reoptimize(
             baseline,
             state,
             config,
             event_manager=event_manager,
         )
+        interrupted = interrupted_segments(
+            reopt.freeze_partition, (batch.cutoff_day - 1) * TICKS_PER_DAY
+        )
+        # Report both ways of treating interrupted work, whichever one was selected.
+        interrupted_options = None
+        if interrupted:
+            other = ScheduleReoptimizer().reoptimize(
+                baseline,
+                replace(state, resume_interrupted=not req.resume_interrupted),
+                what_if_config(config),
+            )
+            selected_obj = reopt.result.objective_weighted_tardiness_days
+            other_obj = other.result.objective_weighted_tardiness_days
+            interrupted_options = {
+                "restart": other_obj if req.resume_interrupted else selected_obj,
+                "resume": selected_obj if req.resume_interrupted else other_obj,
+            }
         impact = ImpactAnalyzer().analyze(baseline, state, reopt.freeze_partition)
         comparison = ScheduleComparator().compare(baseline, reopt)
         recommendations = MitigationRecommendationEngine().evaluate(
@@ -724,11 +837,11 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
                 .reoptimize(
                     baseline,
                     replace(state, engineers_dataset=team),
-                    replace(config, remove_idle_gaps=False),
+                    what_if_config(config),
                 )
                 .result,
             )
-            if req.run_mitigation_simulations and reopt.result.has_solution
+            if req.run_mitigation_simulations and reopt.result.status.value == "OPTIMAL"
             else ()
         )
         audit_dicts = [asdict(entry) for entry in event_manager.history]
@@ -760,6 +873,15 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
             "message": reopt.result.message,
             "order_summaries": [asdict(s) for s in reopt.result.order_summaries],
             "bottleneck_ranking": [asdict(r) for r in ranking],
+            "engineer_utilization": [
+                asdict(r)
+                for r in compute_utilization(
+                    reopt.result.tasks, state.engineers_dataset, state.leave_windows
+                )
+            ],
+            "resume_interrupted": req.resume_interrupted,
+            "interrupted_options": interrupted_options,
+            "interrupted_segments": [_serialize_task(t) for t in interrupted],
             "leave_windows": [asdict(lw) for lw in state.leave_windows],
             "engineers": [
                 {"engineer_id": e.engineer_id, "name": e.name}
@@ -798,11 +920,11 @@ def create_app(repository: MongoRepository | None = None) -> FastAPI:
 
     @app.get("/api/runs")
     def list_runs(limit: int = 25) -> dict[str, Any]:
-        return {"runs": repo.list_runs(limit=limit), "mongodb": "connected" if repo.ping() else "disconnected"}
+        return {"runs": repo.list_runs(limit=limit), "mongodb": repo.storage_label}
 
     @app.get("/api/audit-logs")
     def list_audit_logs(limit: int = 100) -> dict[str, Any]:
-        return {"audit_logs": repo.list_audit_logs(limit=limit), "mongodb": "connected" if repo.ping() else "disconnected"}
+        return {"audit_logs": repo.list_audit_logs(limit=limit), "mongodb": repo.storage_label}
 
     return app
 

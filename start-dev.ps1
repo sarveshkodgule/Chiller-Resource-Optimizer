@@ -28,7 +28,7 @@ if (-not $env:MONGODB_URI) {
     } elseif ($null -ne $mongoSvc) {
         Write-Host "Local MongoDB service is already running." -ForegroundColor Green
     } else {
-        Write-Host "Warning: MongoDB Windows service not found. API will still run (disconnected mode)." -ForegroundColor Yellow
+        Write-Host "Warning: MongoDB Windows service not found. The app will keep data in memory until it stops." -ForegroundColor Yellow
     }
 } else {
     Write-Host "Using custom MONGODB_URI from environment." -ForegroundColor Cyan
@@ -48,7 +48,7 @@ $frontendProc = Start-Process -FilePath "npm.cmd" `
 
 Write-Host ""
 Write-Host "===============================================" -ForegroundColor Green
-Write-Host "  Chiller Resource Optimizer is running" -ForegroundColor Green
+Write-Host "  Chiller Design Planner is running" -ForegroundColor Green
 Write-Host "===============================================" -ForegroundColor Green
 Write-Host "  Frontend : http://localhost:5173"
 Write-Host "  Backend  : http://localhost:8000"

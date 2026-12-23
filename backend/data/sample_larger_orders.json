@@ -1,0 +1,118 @@
+{
+  "scenario": "baseline",
+  "start_day": 1,
+  "orders": [
+    {
+      "order_id": "ORD-201",
+      "chiller_type": "60 TR Scroll (Hospital)",
+      "capacity_tr": 60,
+      "priority_weight": 2,
+      "due_day": 9,
+      "task_durations_days": {
+        "Thermal Sizing": 1,
+        "3D CAD Modeling": 1.5,
+        "Sheet Metal & Piping": 1.5,
+        "Electrical & PLC": 1,
+        "2D Manufacturing Drawings": 1
+      }
+    },
+    {
+      "order_id": "ORD-202",
+      "chiller_type": "150 TR Air-Cooled Screw (Office)",
+      "capacity_tr": 150,
+      "priority_weight": 1,
+      "due_day": 14,
+      "task_durations_days": {
+        "Thermal Sizing": 1.5,
+        "3D CAD Modeling": 2,
+        "Sheet Metal & Piping": 2,
+        "Electrical & PLC": 1.5,
+        "2D Manufacturing Drawings": 1
+      }
+    },
+    {
+      "order_id": "ORD-203",
+      "chiller_type": "300 TR Water-Cooled Screw (Food)",
+      "capacity_tr": 300,
+      "priority_weight": 2,
+      "due_day": 15,
+      "task_durations_days": {
+        "Thermal Sizing": 2,
+        "3D CAD Modeling": 3,
+        "Sheet Metal & Piping": 2.5,
+        "Electrical & PLC": 2,
+        "2D Manufacturing Drawings": 1.5
+      }
+    },
+    {
+      "order_id": "ORD-204",
+      "chiller_type": "120 TR Brine Screw (Pharma)",
+      "capacity_tr": 120,
+      "priority_weight": 4,
+      "due_day": 12,
+      "task_durations_days": {
+        "Thermal Sizing": 2,
+        "3D CAD Modeling": 2,
+        "Sheet Metal & Piping": 2,
+        "Electrical & PLC": 1.5,
+        "2D Manufacturing Drawings": 1
+      }
+    },
+    {
+      "order_id": "ORD-205",
+      "chiller_type": "800 TR Centrifugal (Chemical)",
+      "capacity_tr": 800,
+      "priority_weight": 4,
+      "due_day": 20,
+      "task_durations_days": {
+        "Thermal Sizing": 3,
+        "3D CAD Modeling": 4,
+        "Sheet Metal & Piping": 4,
+        "Electrical & PLC": 3,
+        "2D Manufacturing Drawings": 2.5
+      }
+    },
+    {
+      "order_id": "ORD-206",
+      "chiller_type": "500 TR Magnetic Bearing Centrifugal (Data Center)",
+      "capacity_tr": 500,
+      "priority_weight": 2,
+      "due_day": 22,
+      "task_durations_days": {
+        "Thermal Sizing": 3,
+        "3D CAD Modeling": 3.5,
+        "Sheet Metal & Piping": 3,
+        "Electrical & PLC": 3,
+        "2D Manufacturing Drawings": 2
+      }
+    },
+    {
+      "order_id": "ORD-207",
+      "chiller_type": "40 TR Scroll (Retail)",
+      "capacity_tr": 40,
+      "priority_weight": 1,
+      "due_day": 16,
+      "task_durations_days": {
+        "Thermal Sizing": 0.5,
+        "3D CAD Modeling": 1,
+        "Sheet Metal & Piping": 1,
+        "Electrical & PLC": 1,
+        "2D Manufacturing Drawings": 0.5
+      }
+    },
+    {
+      "order_id": "ORD-208",
+      "chiller_type": "200 TR Heat Pump (Hotel)",
+      "capacity_tr": 200,
+      "priority_weight": 1,
+      "due_day": 20,
+      "task_durations_days": {
+        "Thermal Sizing": 2,
+        "3D CAD Modeling": 2.5,
+        "Sheet Metal & Piping": 2,
+        "Electrical & PLC": 2,
+        "2D Manufacturing Drawings": 1
+      }
+    }
+  ]
+}

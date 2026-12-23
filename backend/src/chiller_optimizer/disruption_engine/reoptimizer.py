@@ -8,6 +8,7 @@ from chiller_optimizer.disruption import (
     FreezePartition,
     OrderComparison,
     compare_schedules,
+    credited_progress_ticks,
     partition_baseline_tasks,
 )
 from chiller_optimizer.disruption_engine.events import EventAuditEntry
@@ -101,6 +102,11 @@ class ScheduleReoptimizer:
             engineer_earliest_start_ticks=state.engineer_earliest_start_ticks,
             engineer_latest_end_ticks=state.engineer_latest_end_ticks,
             overtime_extra_by_engineer=overtime_extra_by_eng,
+            credited_ticks=(
+                credited_progress_ticks(partition, replan_start_tick)
+                if state.resume_interrupted
+                else None
+            ),
         )
 
         comparisons = (

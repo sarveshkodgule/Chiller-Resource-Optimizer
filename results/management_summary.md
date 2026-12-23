@@ -22,6 +22,17 @@
 | ORD-104 | 1 | 15 | 18.5 | 17 | -1.5d | IMPROVED |
 | ORD-105 | 4 | 11 | — | 9.5 | — | NEW_ORDER |
 
+## If Interrupted Work Can Be Resumed
+The plan above restarts interrupted work from zero. If the same engineer can continue where they stopped, weighted tardiness is **23d** instead of 28d.
+
+| Order | Done (restart) | Done (resume) |
+|---|---:|---:|
+| ORD-101 | 7.5 | 8.5 |
+| ORD-102 | 13 | 13 |
+| ORD-103 | 22 | 21 |
+| ORD-104 | 17 | 16 |
+| ORD-105 | 9.5 | 9.5 |
+
 ## Structural Single Points of Failure
 - **Electrical & PLC**: only E5 (Vikram) can do ORD-101 (50 TR), ORD-102 (200 TR), ORD-103 (500 TR), ORD-104 (100 TR), ORD-105 (80 TR).
 - **Thermal Sizing**: only E1 (Anil) can do ORD-103 (500 TR).

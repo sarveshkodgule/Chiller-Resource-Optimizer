@@ -28,6 +28,7 @@ export default function GanttChart({
   engineers = [],
   orders = [],
   leaveWindows = [],
+  interruptedSegments = [],
   replanBoundaryDay = null,
   secondaryMultiplier = null,
 }) {
@@ -80,17 +81,17 @@ export default function GanttChart({
             {dueMap[orderId] ? ` (due D${dueMap[orderId]})` : ""}
           </span>
         ))}
-        <span className="legend-item">Dashed outline = secondary skill (slower)</span>
+        <span className="legend-item">Dashed = second skill (slower)</span>
         {leaveWindows.length > 0 && (
           <span className="legend-item">
             <span className="legend-swatch leave-swatch" />
-            Leave / Unavailable
+            On leave
           </span>
         )}
       </div>
 
       <div className="gantt-scroll">
-        <div className="gantt-grid" style={{ minWidth: `${Math.max(totalDays * 54, 780)}px` }}>
+        <div className="gantt-grid" style={{ minWidth: `${Math.max(totalDays * 44, 720)}px` }}>
           <div className="gantt-header">
             <div className="gantt-label-col">Engineer</div>
             <div className="gantt-timeline-col">
@@ -112,7 +113,7 @@ export default function GanttChart({
             return (
               <div key={eng.engineer_id} className="gantt-row">
                 <div className="gantt-label-col">
-                  <strong>{eng.engineer_id}</strong> — {eng.name}
+                  {eng.name}
                 </div>
                 <div className="gantt-timeline-col">
                   {days.map((day) => (
@@ -137,6 +138,25 @@ export default function GanttChart({
                       </div>
                     );
                   })}
+
+                  {interruptedSegments
+                    .filter((s) => s.assigned_engineer === eng.engineer_id)
+                    .map((s) => (
+                      <div
+                        key={`int-${s.order_id}-${s.task_name}`}
+                        className="gantt-bar gantt-bar-interrupted"
+                        style={{
+                          left: `${(s.start_day / totalDays) * 100}%`,
+                          width: `${(s.duration_days / totalDays) * 100}%`,
+                          color: colorMap[s.order_id],
+                          borderColor: colorMap[s.order_id],
+                        }}
+                        title={`${s.order_id} — ${s.task_name}: ${s.duration_days}d done before the interruption`}
+                      >
+                        <span>{s.order_id.replace(/^ORD-/, "")}</span>
+                        <span>started</span>
+                      </div>
+                    ))}
 
                   {engTasks.map((task) => {
                     const left = (task.start_day / totalDays) * 100;
@@ -179,8 +199,7 @@ export default function GanttChart({
       </div>
 
       <p className="gantt-caption">
-        Hover over a bar for details. In the table and CSV, days count elapsed time: start 0 is the
-        morning of Day 1, and end 4 is the end of Day 4.
+        In the table and CSV, start 0 is the morning of Day 1 and end 4 is the end of Day 4.
       </p>
 
       <details className="task-details">

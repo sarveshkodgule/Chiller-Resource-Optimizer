@@ -36,7 +36,9 @@ from chiller_optimizer.disruption_engine import (
 from chiller_optimizer.disruption_engine.reporter import bottleneck_table_lines
 from chiller_optimizer.disruption import (
     export_comparison_csv,
+    credited_progress_ticks,
     export_management_summary_md,
+    interrupted_segments,
     partition_baseline_tasks,
     solve_disruption_schedule,
 )
@@ -52,6 +54,7 @@ from chiller_optimizer.scheduler import (
     DEFAULT_TIME_LIMIT_SECONDS,
     SolverConfig,
     solve_baseline_schedule,
+    what_if_config,
 )
 from chiller_optimizer.visualization import export_gantt_html, export_gantt_png
 
@@ -214,12 +217,12 @@ def _handle_solve(args: argparse.Namespace) -> int:
             print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
             return 2
 
-        what_if_config = replace(config, remove_idle_gaps=False)
+        fast_config = what_if_config(config)
         utilization = compute_utilization(baseline_result.tasks, engineers_dataset)
         ranking = rank_bottlenecks(
             engineers_dataset,
             float(baseline_result.objective_weighted_tardiness_days or 0.0),
-            lambda team: solve_baseline_schedule(orders_dataset, team, what_if_config),
+            lambda team: solve_baseline_schedule(orders_dataset, team, fast_config),
         )
         single_points = find_single_point_tasks(orders_dataset, engineers_dataset)
 
@@ -286,6 +289,22 @@ def _handle_solve(args: argparse.Namespace) -> int:
         config,
     )
 
+    resume_plan = (
+        solve_disruption_schedule(
+            baseline_result,
+            orders_dataset,
+            engineers_dataset,
+            disruption_dataset,
+            config,
+            resume_interrupted=True,
+        )
+        if plan.freeze_partition.released_in_progress
+        else None
+    )
+    interrupted = interrupted_segments(
+        plan.freeze_partition, (disruption_dataset.replan_start_day - 1) * TICKS_PER_DAY
+    )
+
     csv_path = output_dir / "scenario2_schedule.csv"
     metadata_path = output_dir / "scenario2_metadata.json"
     gantt_path = output_dir / "scenario2_gantt.html"
@@ -304,14 +323,14 @@ def _handle_solve(args: argparse.Namespace) -> int:
         print(f"Metadata written to {metadata_path} (no schedule CSV generated).")
         return 2
 
-    what_if_config = replace(config, remove_idle_gaps=False)
+    fast_config = what_if_config(config)
     leave_windows = disruption_dataset.leave_windows
     utilization = compute_utilization(plan.result.tasks, engineers_dataset, leave_windows)
     ranking = rank_bottlenecks(
         engineers_dataset,
         float(plan.result.objective_weighted_tardiness_days or 0.0),
         lambda team: solve_disruption_schedule(
-            baseline_result, orders_dataset, team, disruption_dataset, what_if_config
+            baseline_result, orders_dataset, team, disruption_dataset, fast_config
         ).result,
     )
     single_points = find_single_point_tasks(plan.merged_orders, engineers_dataset)
@@ -361,6 +380,7 @@ def _handle_solve(args: argparse.Namespace) -> int:
             f"{rec.potential_downside}"
             for i, rec in enumerate(recommendations, start=1)
         ],
+        resume_plan=resume_plan,
     )
     export_gantt_png(
         plan.result,
@@ -370,7 +390,20 @@ def _handle_solve(args: argparse.Namespace) -> int:
         title="Scenario 2: Day 3 replan",
         leave_windows=leave_windows,
         replan_boundary_day=float(disruption_dataset.replan_start_day - 1),
+        interrupted=interrupted,
     )
+    if resume_plan is not None and resume_plan.result.has_solution:
+        export_schedule_csv(resume_plan.result, output_dir / "scenario2_resume_schedule.csv")
+        export_gantt_png(
+            resume_plan.result,
+            resume_plan.merged_orders,
+            engineers_dataset,
+            output_dir / "scenario2_resume_gantt.png",
+            title="Scenario 2, interrupted work resumed",
+            leave_windows=leave_windows,
+            replan_boundary_day=float(disruption_dataset.replan_start_day - 1),
+            interrupted=interrupted,
+        )
     export_gantt_html(
         plan.result,
         plan.merged_orders,
@@ -393,6 +426,12 @@ def _handle_solve(args: argparse.Namespace) -> int:
     print(f"  Summary MD     : {summary_path}")
     print(f"  Gantt HTML     : {gantt_path}")
     print(f"  Gantt PNG      : {png_path}")
+    if resume_plan is not None and resume_plan.result.has_solution:
+        print(
+            "  If interrupted work can be resumed: weighted_tardiness_days="
+            f"{resume_plan.result.objective_weighted_tardiness_days:g} "
+            f"({output_dir / 'scenario2_resume_schedule.csv'})"
+        )
     for comp in plan.comparisons:
         slip_txt = f"{comp.slippage_days:+g}d" if comp.slippage_days is not None else "NEW"
         print(
@@ -440,13 +479,20 @@ def _handle_validate_output(args: argparse.Namespace) -> int:
             start_day=orders_dataset.start_day,
             orders=orders_dataset.orders + disruption_dataset.added_orders,
         )
-        csv_path = output_dir / "scenario2_schedule.csv"
+        replan_start_tick = (disruption_dataset.replan_start_day - 1) * TICKS_PER_DAY
+        resume = args.scenario == "disruption-resume"
+        csv_path = output_dir / (
+            "scenario2_resume_schedule.csv" if resume else "scenario2_schedule.csv"
+        )
         report = validate_schedule_csv(
             csv_path,
             merged_orders,
             engineers_dataset,
             leave_windows=disruption_dataset.leave_windows,
             frozen_tasks=partition.all_frozen,
+            credited_ticks=(
+                credited_progress_ticks(partition, replan_start_tick) if resume else None
+            ),
         )
 
     if not report.valid:
@@ -562,12 +608,12 @@ def _handle_disrupt(args: argparse.Namespace) -> int:
     )
     ranking: tuple[BottleneckRow, ...] = ()
     if not args.skip_mitigation_sims:
-        what_if_config = replace(config, remove_idle_gaps=False)
+        fast_config = what_if_config(config)
         ranking = rank_bottlenecks(
             state.engineers_dataset,
             float(reopt.result.objective_weighted_tardiness_days or 0.0),
             lambda team: ScheduleReoptimizer()
-            .reoptimize(baseline_result, replace(state, engineers_dataset=team), what_if_config)
+            .reoptimize(baseline_result, replace(state, engineers_dataset=team), fast_config)
             .result,
         )
     reporter = DisruptionReportGenerator()
@@ -732,9 +778,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate_out_parser.add_argument(
         "--scenario",
-        choices=("baseline", "disruption"),
+        choices=("baseline", "disruption", "disruption-resume"),
         required=True,
-        help="Scenario output to validate: baseline or disruption.",
+        help="Scenario output to validate.",
     )
     validate_out_parser.add_argument(
         "--orders",

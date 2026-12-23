@@ -14,6 +14,7 @@ from chiller_optimizer.models import (
     EngineersDataset,
     LeaveWindow,
     OrdersDataset,
+    ScheduledTask,
     ScheduleResult,
 )
 
@@ -171,8 +172,12 @@ def export_gantt_png(
     title: str,
     leave_windows: tuple[LeaveWindow, ...] = (),
     replan_boundary_day: float | None = None,
+    interrupted: tuple[ScheduledTask, ...] = (),
 ) -> Path:
-    """Render the engineer-by-day Gantt chart to a static PNG image."""
+    """Render the engineer-by-day Gantt chart to a static PNG image.
+
+    ``interrupted`` holds work done before the replan on tasks that were stopped.
+    """
     if not result.has_solution:
         raise ValueError(
             f"Cannot render Gantt chart for non-solution status '{result.status.value}'."
@@ -212,6 +217,28 @@ def export_gantt_png(
             fontsize=8.5,
             fontweight="bold",
             bbox={"facecolor": colors[task.order_id], "edgecolor": "none", "pad": 0.8},
+        )
+
+    for task in interrupted:
+        y = rows[task.assigned_engineer]
+        ax.barh(
+            y,
+            task.duration_days,
+            left=task.start_day,
+            height=0.62,
+            color="white",
+            edgecolor=colors[task.order_id],
+            linestyle=":",
+            linewidth=1.5,
+        )
+        ax.text(
+            task.start_day + task.duration_days / 2,
+            y,
+            f"{task.order_id.removeprefix('ORD-')}\nstarted",
+            ha="center",
+            va="center",
+            color=colors[task.order_id],
+            fontsize=8.5,
         )
 
     for leave in leave_windows:

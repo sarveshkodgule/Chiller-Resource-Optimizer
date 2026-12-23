@@ -29,6 +29,7 @@ jobs:
             python -m chiller_optimizer solve --scenario $s --output-dir ci-results
             python -m chiller_optimizer validate-output --scenario $s --output-dir ci-results
           done
+          python -m chiller_optimizer validate-output --scenario disruption-resume --output-dir ci-results
 
   frontend:
     runs-on: ubuntu-latest

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_CEILING, Decimal
 
 from ortools.sat.python import cp_model
@@ -46,6 +46,8 @@ logger = logging.getLogger("chiller_optimizer.scheduler")
 
 DEFAULT_TIME_LIMIT_SECONDS: float = 30.0
 DEFAULT_RANDOM_SEED: int = 42
+IDLE_GAP_TIME_LIMIT_SECONDS: float = 3.0
+WHAT_IF_TIME_LIMIT_SECONDS: float = 4.0
 DEFAULT_HORIZON_BUFFER_DAYS: int = 5
 
 
@@ -63,6 +65,15 @@ class SolverConfig:
     random_seed: int = DEFAULT_RANDOM_SEED
     num_search_workers: int = 1
     remove_idle_gaps: bool = True
+
+
+def what_if_config(config: SolverConfig) -> SolverConfig:
+    """Faster settings for what-if solves, where only the objective value matters."""
+    return replace(
+        config,
+        remove_idle_gaps=False,
+        time_limit_seconds=min(config.time_limit_seconds, WHAT_IF_TIME_LIMIT_SECONDS),
+    )
 
 
 def estimate_horizon_days(
@@ -121,8 +132,13 @@ def solve_schedule(
     engineer_earliest_start_ticks: dict[str, int] | None = None,
     engineer_latest_end_ticks: dict[str, int] | None = None,
     overtime_extra_by_engineer: dict[str, float] | None = None,
+    credited_ticks: dict[tuple[str, str, str], int] | None = None,
 ) -> ScheduleResult:
-    """Build and solve a CP-SAT scheduling model with optional leave/freeze rules."""
+    """Build and solve a CP-SAT scheduling model with optional leave/freeze rules.
+
+    ``credited_ticks`` maps (order, skill, engineer) to work that engineer already
+    did, so only the remainder is scheduled if the same engineer continues.
+    """
     cfg = config or SolverConfig()
     if cfg.time_limit_seconds <= 0:
         raise ValueError(f"time_limit_seconds must be > 0, got {cfg.time_limit_seconds}.")
@@ -149,6 +165,7 @@ def solve_schedule(
     eng_start_map = engineer_earliest_start_ticks or {}
     eng_end_map = engineer_latest_end_ticks or {}
     overtime_map = overtime_extra_by_engineer or {}
+    credit_map = credited_ticks or {}
     model = cp_model.CpModel()
 
     task_start: dict[tuple[str, str], cp_model.IntVar] = {}
@@ -279,7 +296,8 @@ def solve_schedule(
             option_bools: list[cp_model.IntVar] = []
             for decision in eligible_decisions:
                 assert decision.duration_ticks is not None
-                base_dur_ticks = decision.duration_ticks + extra_rework_ticks
+                credit = credit_map.get((order.order_id, skill, decision.engineer_id), 0)
+                base_dur_ticks = max(1, decision.duration_ticks - credit) + extra_rework_ticks
                 extra_ot = overtime_map.get(decision.engineer_id, 0.0)
                 if extra_ot > 0:
                     scaled = Decimal(base_dur_ticks) / (Decimal("1") + Decimal(str(extra_ot)))
@@ -416,7 +434,9 @@ def solve_schedule(
         for var in (*task_start.values(), *task_end.values()):
             model.AddHint(var, solver.Value(var))
         compact_solver = cp_model.CpSolver()
-        compact_solver.parameters.max_time_in_seconds = cfg.time_limit_seconds
+        compact_solver.parameters.max_time_in_seconds = min(
+            cfg.time_limit_seconds, IDLE_GAP_TIME_LIMIT_SECONDS
+        )
         compact_solver.parameters.random_seed = cfg.random_seed
         compact_solver.parameters.num_search_workers = cfg.num_search_workers
         if compact_solver.Solve(model) in (cp_model.OPTIMAL, cp_model.FEASIBLE):

@@ -2,6 +2,24 @@
 
 All notable changes and phase completions for this project are recorded here.
 
+## [1.4.0] - 2026-12-23 — Editable Data & Simpler Web UI
+
+### Added
+- Edit and delete orders and engineers in the web UI and API; load the assignment data or a larger example.
+- The web app runs without MongoDB by keeping data in memory.
+- Disruption events can be added with a form, not only as text.
+- Test that solves random teams and orders and validates every schedule.
+
+### Changed
+- Web UI rebuilt as three steps: Team & Orders, Plan, Disruption. The assistant is now a question box on the Plan and Disruption pages.
+- What-if solves have shorter time limits so larger data sets respond quickly.
+
+## [1.3.0] - 2026-12-23 — Resume Interrupted Work
+
+### Added
+- Option for the same engineer to continue a task interrupted by leave instead of restarting it. Scenario 2 is 28 with restart (default) and 23 with resume. Both are shown in the CLI, management summary, `results/`, and web UI.
+- Gantt charts show work done before an interruption.
+
 ## [1.2.0] - 2026-12-23 — Idle-Gap Removal, Bottleneck Analysis & Published Results
 
 ### Added
