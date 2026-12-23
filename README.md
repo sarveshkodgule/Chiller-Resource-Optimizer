@@ -2,6 +2,20 @@
 
 Assigns five engineers to the design tasks of several chiller orders, minimizes priority-weighted lateness, and re-plans when something goes wrong. Built with Python and Google OR-Tools CP-SAT, with an optional web UI.
 
+## Required deliverables
+
+| Deliverable | Location |
+|---|---|
+| Source code | [`backend/src/chiller_optimizer`](backend/src/chiller_optimizer) |
+| Schedule tables (CSV) | [Scenario 1](results/scenario1_schedule.csv), [Scenario 2](results/scenario2_schedule.csv) |
+| Gantt charts (PNG and HTML) | Scenario 1: [PNG](results/scenario1_gantt.png), [HTML](results/scenario1_gantt.html). Scenario 2: [PNG](results/scenario2_gantt.png), [HTML](results/scenario2_gantt.html) |
+| How to run | [How to run](#how-to-run) |
+| Why this algorithm | [Why CP-SAT](#why-cp-sat) |
+| Key bottlenecks | [Bottlenecks](#bottlenecks) |
+| Management recommendation | [Management recommendation for Scenario 2](#management-recommendation-for-scenario-2) |
+
+In the CSV files, days count elapsed time: `Start_Day` 0 is the morning of Day 1, and `End_Day` 4 is the end of Day 4.
+
 ## Results
 
 | | Scenario 1: baseline | Scenario 2: Day 3 disruption |
@@ -43,14 +57,43 @@ ORD-105 itself is on time in every case, so all of the lateness falls on the exi
 
 ORD-103 cannot meet its due date in either scenario: its tasks add up to 17 days and it is due on Day 16.
 
-## Management recommendation for Scenario 2
+## How to run
 
-1. **Bring in a temporary thermal engineer who can size chillers above 200 TR.** Only Anil can size ORD-103, so its thermal work waits until he returns. If the backup is available from Day 3, weighted tardiness falls from 28 to 19.
-2. **If no backup is available, use selective overtime for Rohan (E3).** Half a day extra every day also gives 19, but this is an upper bound because it assumes overtime on all his remaining tasks.
-3. **Tell the ORD-103 customer now.** Agreeing on Day 18 instead of Day 16 lowers the measured lateness to 20, although the order still finishes on Day 22.
-4. **Longer term, train a second person for large-chiller thermal sizing and for Electrical & PLC.** Electrical backup does not help this schedule, but Vikram (E5) is the only person who can do that work.
+Requires Python 3.11 or newer (tested on 3.12). From the repository root, in PowerShell:
 
-The figures come from re-solving the schedule with each change. Costs are not included because no rates were given.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+cd backend
+pip install -e ".[dev]"
+
+python -m chiller_optimizer solve --scenario baseline --output-dir ../results
+python -m chiller_optimizer solve --scenario disruption --output-dir ../results
+
+# Re-check every rule from the CSV, separately from the solver
+python -m chiller_optimizer validate-output --scenario baseline --output-dir ../results
+python -m chiller_optimizer validate-output --scenario disruption --output-dir ../results
+python -m chiller_optimizer validate-output --scenario disruption-resume --output-dir ../results
+
+pytest
+```
+
+## Why CP-SAT
+
+| Option | Why it was or was not chosen |
+|---|---|
+| **OR-Tools CP-SAT** (chosen) | Handles "one task at a time" and optional assignments directly, and proves the result is optimal in about a second. |
+| Greedy heuristic | Fast, but gives no proof of quality and can miss better trade-offs between orders. |
+| Genetic algorithm | Needs tuning and gives no proof; more useful for much larger problems. |
+| Machine learning / LLM | There is no historical data to learn from, and the rules are already known exactly. |
+
+This is constraint optimization, not a trained model. The optional LLM only turns text into disruption events and words the assistant's answers; it never creates the schedule.
+
+**Model**
+- Each task gets exactly one eligible engineer, and phases run in order.
+- No engineer has overlapping tasks or works during leave.
+- Time is counted in half days, because secondary-skill durations round up to 0.5 day.
+- The solver first minimizes `Σ weight × max(0, completion − due)`. A second pass keeps that value, removes avoidable idle gaps, and finishes each order as early as possible.
 
 ## Bottlenecks
 
@@ -82,22 +125,14 @@ Utilization is assigned days divided by schedule length, excluding leave. The da
 
 The longest queue is at thermal sizing in both scenarios, which agrees with the what-if test.
 
-## Why CP-SAT
+## Management recommendation for Scenario 2
 
-| Option | Why it was or was not chosen |
-|---|---|
-| **OR-Tools CP-SAT** (chosen) | Handles "one task at a time" and optional assignments directly, and proves the result is optimal in about a second. |
-| Greedy heuristic | Fast, but gives no proof of quality and can miss better trade-offs between orders. |
-| Genetic algorithm | Needs tuning and gives no proof; more useful for much larger problems. |
-| Machine learning / LLM | There is no historical data to learn from, and the rules are already known exactly. |
+1. **Bring in a temporary thermal engineer who can size chillers above 200 TR.** Only Anil can size ORD-103, so its thermal work waits until he returns. If the backup is available from Day 3, weighted tardiness falls from 28 to 19.
+2. **If no backup is available, use selective overtime for Rohan (E3).** Half a day extra every day also gives 19, but this is an upper bound because it assumes overtime on all his remaining tasks.
+3. **Tell the ORD-103 customer now.** Agreeing on Day 18 instead of Day 16 lowers the measured lateness to 20, although the order still finishes on Day 22.
+4. **Longer term, train a second person for large-chiller thermal sizing and for Electrical & PLC.** Electrical backup does not help this schedule, but Vikram (E5) is the only person who can do that work.
 
-This is constraint optimization, not a trained model. The optional LLM only turns text into disruption events and words the assistant's answers; it never creates the schedule.
-
-**Model**
-- Each task gets exactly one eligible engineer, and phases run in order.
-- No engineer has overlapping tasks or works during leave.
-- Time is counted in half days, because secondary-skill durations round up to 0.5 day.
-- The solver first minimizes `Σ weight × max(0, completion − due)`. A second pass keeps that value, removes avoidable idle gaps, and finishes each order as early as possible.
+The figures come from re-solving the schedule with each change. Costs are not included because no rates were given.
 
 ## Assumptions
 
@@ -106,27 +141,6 @@ This is constraint optimization, not a trained model. The optional LLM only turn
 - Tasks are not split between engineers, and durations are fixed.
 - Overtime shortens tasks that have not started, not tasks already running.
 - Rohan's thermal sizing uses the same 1.25x duration as the other secondary skills.
-
-## How to run
-
-Requires Python 3.11 or newer (tested on 3.12). From the repository root, in PowerShell:
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-cd backend
-pip install -e ".[dev]"
-
-python -m chiller_optimizer solve --scenario baseline --output-dir ../results
-python -m chiller_optimizer solve --scenario disruption --output-dir ../results
-
-# Re-check every rule from the CSV, separately from the solver
-python -m chiller_optimizer validate-output --scenario baseline --output-dir ../results
-python -m chiller_optimizer validate-output --scenario disruption --output-dir ../results
-python -m chiller_optimizer validate-output --scenario disruption-resume --output-dir ../results
-
-pytest
-```
 
 ## Using your own data
 
