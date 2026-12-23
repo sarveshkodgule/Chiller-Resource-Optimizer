@@ -14,7 +14,7 @@ from chiller_optimizer.disruption_engine.reoptimizer import (
 from chiller_optimizer.disruption_engine.updater import OvertimeApproval, PlanningState
 from chiller_optimizer.eligibility import get_eligible_engineers
 from chiller_optimizer.models import CANONICAL_SKILLS, Engineer, ScheduleResult
-from chiller_optimizer.scheduler import SolverConfig
+from chiller_optimizer.scheduler import SolverConfig, what_if_config
 
 
 @dataclass(frozen=True)
@@ -91,7 +91,7 @@ class MitigationRecommendationEngine:
         base_obj = float(reopt.result.objective_weighted_tardiness_days or 0.0)
         reoptimizer = ScheduleReoptimizer()
         # Idle-gap removal does not change the objective, so simulations skip it.
-        sim_config = replace(config or SolverConfig(), remove_idle_gaps=False)
+        sim_config = what_if_config(config or SolverConfig())
         recommendations: list[MitigationRecommendation] = []
 
         def simulate(sim_state: PlanningState) -> _Simulation:

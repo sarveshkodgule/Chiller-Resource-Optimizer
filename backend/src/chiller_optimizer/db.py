@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
@@ -41,6 +42,10 @@ class MongoRepository:
         self._client: MongoClient[dict[str, Any]] | None = None
         self._seed_lock = threading.Lock()
         self._seeded = False
+
+    @property
+    def storage_label(self) -> str:
+        return "connected" if self.ping() else "disconnected"
 
     @property
     def db_name(self) -> str:
@@ -207,6 +212,28 @@ class MongoRepository:
         )
         return True
 
+    def delete_order(self, order_id: str) -> bool:
+        if not self.ping():
+            return False
+        return self._db().orders.delete_one({"order_id": order_id}).deleted_count > 0
+
+    def delete_engineer(self, engineer_id: str) -> bool:
+        if not self.ping():
+            return False
+        return self._db().engineers.delete_one({"engineer_id": engineer_id}).deleted_count > 0
+
+    def replace_data(self, orders: Sequence[Order], engineers: Sequence[Engineer]) -> bool:
+        """Replace all orders and engineers; history and approvals are kept."""
+        if not self.ping():
+            return False
+        self._db().orders.delete_many({})
+        self._db().engineers.delete_many({})
+        for order in orders:
+            self.upsert_order(order)
+        for engineer in engineers:
+            self.upsert_engineer(engineer)
+        return True
+
     def save_run(self, payload: dict[str, Any]) -> bool:
         if not self.ping():
             return False
@@ -266,3 +293,96 @@ class MongoRepository:
         if not self.ping():
             return None
         return self._db().active_schedule.find_one({"_id": "current"}, {"_id": 0})
+
+
+class InMemoryRepository:
+    """Same interface as ``MongoRepository`` for running without a database.
+
+    Everything works, but changes are lost when the server stops.
+    """
+
+    storage_label = "in-memory"
+
+    def __init__(self) -> None:
+        self.db_name = "in-memory"
+        self.orders: dict[str, Order] = {}
+        self.engineers: dict[str, Engineer] = {}
+        self.runs: list[dict[str, Any]] = []
+        self.audit_logs: list[dict[str, Any]] = []
+        self.active_schedule: dict[str, Any] | None = None
+
+    def ping(self) -> bool:
+        return True
+
+    def seed_if_empty(
+        self, orders_dataset: OrdersDataset, engineers_dataset: EngineersDataset
+    ) -> bool:
+        if not self.orders:
+            self.orders = {o.order_id: o for o in orders_dataset.orders}
+        if not self.engineers:
+            self.engineers = {e.engineer_id: e for e in engineers_dataset.engineers}
+        return True
+
+    def load_orders(self) -> list[Order] | None:
+        return list(self.orders.values()) or None
+
+    def upsert_order(self, order: Order) -> bool:
+        self.orders[order.order_id] = order
+        return True
+
+    def delete_order(self, order_id: str) -> bool:
+        return self.orders.pop(order_id, None) is not None
+
+    def load_engineers(self) -> list[Engineer] | None:
+        return list(self.engineers.values()) or None
+
+    def upsert_engineer(self, engineer: Engineer) -> bool:
+        self.engineers[engineer.engineer_id] = engineer
+        return True
+
+    def delete_engineer(self, engineer_id: str) -> bool:
+        return self.engineers.pop(engineer_id, None) is not None
+
+    def replace_data(self, orders: Sequence[Order], engineers: Sequence[Engineer]) -> bool:
+        self.orders = {o.order_id: o for o in orders}
+        self.engineers = {e.engineer_id: e for e in engineers}
+        return True
+
+    def save_run(self, payload: dict[str, Any]) -> bool:
+        self.runs.insert(0, {**payload, "created_at": datetime.now(UTC).isoformat()})
+        return True
+
+    def list_runs(self, limit: int = 25) -> list[dict[str, Any]]:
+        return self.runs[:limit]
+
+    def save_audit_entries(self, scenario_id: str, entries: list[dict[str, Any]]) -> bool:
+        now = datetime.now(UTC).isoformat()
+        self.audit_logs = [
+            {**entry, "scenario_id": scenario_id, "logged_at": now} for entry in entries
+        ] + self.audit_logs
+        return bool(entries)
+
+    def list_audit_logs(self, limit: int = 100) -> list[dict[str, Any]]:
+        return self.audit_logs[:limit]
+
+    def save_active_schedule(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        version = int(self.active_schedule["version"]) + 1 if self.active_schedule else 1
+        self.active_schedule = {
+            **payload,
+            "version": version,
+            "schedule_state": "ACTIVE",
+            "approved_at": datetime.now(UTC).isoformat(),
+        }
+        return self.active_schedule
+
+    def get_active_schedule(self) -> dict[str, Any] | None:
+        return self.active_schedule
+
+
+def create_repository() -> MongoRepository | InMemoryRepository:
+    """Use MongoDB when it is reachable, otherwise keep data in memory."""
+    mongo = MongoRepository()
+    if mongo.ping():
+        return mongo
+    logger.warning("MongoDB is not reachable; changes are kept in memory only.")
+    return InMemoryRepository()

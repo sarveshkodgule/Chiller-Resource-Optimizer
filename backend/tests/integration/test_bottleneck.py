@@ -14,7 +14,8 @@ from chiller_optimizer.bottleneck import (
     rank_bottlenecks,
 )
 from chiller_optimizer.data_loader import load_disruption, load_engineers, load_orders
-from chiller_optimizer.disruption import solve_disruption_schedule
+from chiller_optimizer.disruption import credited_progress_ticks, solve_disruption_schedule
+from chiller_optimizer.export import export_schedule_csv, validate_schedule_csv
 from chiller_optimizer.scheduler import SolverConfig, solve_baseline_schedule
 from chiller_optimizer.visualization import export_gantt_png
 
@@ -47,6 +48,34 @@ class TestBottleneckAnalysis(unittest.TestCase):
     def test_scenario_objectives(self) -> None:
         self.assertEqual(self.baseline.objective_weighted_tardiness_days, 12.5)
         self.assertEqual(self.plan.result.objective_weighted_tardiness_days, 28.0)
+
+    def test_resume_option_credits_only_finished_work(self) -> None:
+        resumed = solve_disruption_schedule(
+            self.baseline, self.orders, self.engineers, self.disruption, resume_interrupted=True
+        )
+        self.assertEqual(resumed.result.objective_weighted_tardiness_days, 23.0)
+
+        def thermal_103(plan):
+            return next(
+                t
+                for t in plan.result.tasks
+                if (t.order_id, t.task_name) == ("ORD-103", "Thermal Sizing")
+            )
+
+        self.assertEqual(thermal_103(self.plan).duration_days, 3.0)
+        self.assertEqual(thermal_103(resumed).duration_days, 2.0)
+
+        credit = credited_progress_ticks(resumed.freeze_partition, 4)
+        self.assertEqual(credit, {("ORD-103", "Thermal Sizing", "E1"): 2})
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = export_schedule_csv(resumed.result, Path(tmp) / "resume.csv")
+            common = {
+                "leave_windows": self.disruption.leave_windows,
+                "frozen_tasks": resumed.freeze_partition.all_frozen,
+            }
+            args = (csv_path, resumed.merged_orders, self.engineers)
+            self.assertTrue(validate_schedule_csv(*args, **common, credited_ticks=credit).valid)
+            self.assertFalse(validate_schedule_csv(*args, **common).valid)
 
     def test_scenario2_primary_bottleneck_is_thermal_engineer(self) -> None:
         cfg = SolverConfig(remove_idle_gaps=False)

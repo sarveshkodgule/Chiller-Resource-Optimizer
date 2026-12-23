@@ -5,78 +5,20 @@ from __future__ import annotations
 import json
 import unittest
 from pathlib import Path
-from typing import Any
 
 from fastapi.testclient import TestClient
 
 from chiller_optimizer.api import create_app
-from chiller_optimizer.models import Engineer, Order
+from chiller_optimizer.db import InMemoryRepository
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EVENTS_S2_PATH = REPO_ROOT / "data" / "events_scenario2.json"
 
 
-class FakeMongoRepository:
-    """Deterministic in-memory repository mirroring MongoRepository."""
+class FakeMongoRepository(InMemoryRepository):
+    """In-memory repository that reports itself as a connected database."""
 
-    def __init__(self) -> None:
-        self.db_name = "test_chiller_optimizer"
-        self.orders: list[Order] = []
-        self.engineers: list[Engineer] = []
-        self.runs: list[dict[str, Any]] = []
-        self.audit_logs: list[dict[str, Any]] = []
-        self.active_schedule: dict[str, Any] | None = None
-
-    def ping(self) -> bool:
-        return True
-
-    def seed_if_empty(self, orders_ds, engineers_ds) -> bool:
-        if not self.orders:
-            self.orders = list(orders_ds.orders)
-        if not self.engineers:
-            self.engineers = list(engineers_ds.engineers)
-        return True
-
-    def load_orders(self):
-        return list(self.orders) if self.orders else None
-
-    def upsert_order(self, order: Order) -> bool:
-        self.orders = [o for o in self.orders if o.order_id != order.order_id] + [order]
-        return True
-
-    def load_engineers(self):
-        return list(self.engineers) if self.engineers else None
-
-    def upsert_engineer(self, engineer: Engineer) -> bool:
-        self.engineers = [e for e in self.engineers if e.engineer_id != engineer.engineer_id] + [engineer]
-        return True
-
-    def save_run(self, payload: dict[str, Any]) -> bool:
-        self.runs.insert(0, payload)
-        return True
-
-    def list_runs(self, limit: int = 25):
-        return self.runs[:limit]
-
-    def save_audit_entries(self, scenario_id: str, entries: list[dict[str, Any]]) -> bool:
-        self.audit_logs = entries + self.audit_logs
-        return True
-
-    def list_audit_logs(self, limit: int = 100):
-        return self.audit_logs[:limit]
-
-    def save_active_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
-        next_version = int(self.active_schedule.get("version", 0)) + 1 if self.active_schedule else 1
-        self.active_schedule = {
-            **payload,
-            "version": next_version,
-            "schedule_state": "ACTIVE",
-            "approved_at": "2026-12-22T00:00:00+00:00",
-        }
-        return self.active_schedule
-
-    def get_active_schedule(self) -> dict[str, Any] | None:
-        return self.active_schedule
+    storage_label = "connected"
 
 
 class TestFastAPI(unittest.TestCase):
@@ -152,6 +94,7 @@ class TestFastAPI(unittest.TestCase):
         self.assertEqual(d_json["status"], "OPTIMAL")
         self.assertEqual(d_json["objective_weighted_tardiness_days"], 28.0)
         self.assertEqual(len(d_json["order_summaries"]), 5)
+        self.assertEqual(d_json["interrupted_options"], {"restart": 28.0, "resume": 23.0})
         self.assertEqual(len(d_json["tasks"]), 25)
         self.assertEqual(len(d_json["audit_log"]), 2)
         self.assertEqual(len(self.client.get("/api/runs").json()["runs"]), 2)
@@ -288,6 +231,53 @@ class TestFastAPI(unittest.TestCase):
             "Order_ID,Task_Name,Assigned_Engineer,Start_Day,End_Day,Duration_Days,Is_Secondary_Skill",
         )
         self.assertEqual(len(lines), 21)  # header + 20 tasks from active v1
+
+    def test_edit_and_delete_change_the_plan(self) -> None:
+        def score() -> float:
+            return self.client.get("/api/schedule/auto-preview").json()[
+                "objective_weighted_tardiness_days"
+            ]
+
+        self.assertEqual(score(), 12.5)
+        order = next(
+            o
+            for o in self.client.get("/api/orders").json()["orders"]
+            if o["order_id"] == "ORD-103"
+        )
+        edited = self.client.put("/api/orders/ORD-103", json={**order, "due_day": 18})
+        self.assertEqual(edited.status_code, 200)
+        self.assertEqual(score(), 4.5)
+
+        self.assertEqual(self.client.delete("/api/orders/ORD-104").status_code, 200)
+        self.assertEqual(self.client.delete("/api/orders/ORD-104").status_code, 404)
+        self.assertEqual(len(self.client.get("/api/orders").json()["orders"]), 3)
+
+        # Without the only electrical engineer no plan exists; the API must say why.
+        self.assertEqual(self.client.delete("/api/engineers/E5").status_code, 200)
+        preview = self.client.get("/api/schedule/auto-preview").json()
+        self.assertFalse(preview["has_solution"])
+        self.assertIn("Electrical & PLC", preview["message"])
+
+        self.assertEqual(self.client.post("/api/samples/assignment/load").status_code, 200)
+        self.assertEqual(score(), 12.5)
+
+    def test_invalid_edits_are_rejected(self) -> None:
+        engineer = self.client.get("/api/engineers").json()["engineers"][0]
+        bad_skill = {**engineer, "primary_skills": ["Welding"]}
+        self.assertEqual(self.client.put("/api/engineers/E1", json=bad_skill).status_code, 400)
+        self.assertEqual(self.client.put("/api/engineers/E99", json=engineer).status_code, 404)
+        self.assertEqual(self.client.post("/api/samples/nope/load").status_code, 404)
+
+    def test_last_order_cannot_be_deleted(self) -> None:
+        for order_id in ("ORD-101", "ORD-102", "ORD-103"):
+            self.assertEqual(self.client.delete(f"/api/orders/{order_id}").status_code, 200)
+        self.assertEqual(self.client.delete("/api/orders/ORD-104").status_code, 409)
+
+    def test_larger_sample_can_be_planned(self) -> None:
+        self.client.post("/api/samples/larger/load")
+        preview = self.client.get("/api/schedule/auto-preview").json()
+        self.assertTrue(preview["has_solution"])
+        self.assertEqual(len(preview["tasks"]), 40)
 
 
 if __name__ == "__main__":

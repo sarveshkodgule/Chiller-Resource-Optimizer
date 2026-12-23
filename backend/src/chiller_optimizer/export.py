@@ -105,8 +105,12 @@ def validate_schedule_csv(
     *,
     leave_windows: tuple[LeaveWindow, ...] = (),
     frozen_tasks: tuple[ScheduledTask, ...] = (),
+    credited_ticks: dict[tuple[str, str, str], int] | None = None,
 ) -> ValidationReport:
-    """Independently validate an exported schedule CSV against all hard rules."""
+    """Independently validate an exported schedule CSV against all hard rules.
+
+    ``credited_ticks`` lowers the expected duration of resumed tasks.
+    """
     if not csv_path.exists():
         return ValidationReport(
             valid=False,
@@ -184,10 +188,12 @@ def validate_schedule_csv(
                 f"(got {is_secondary}, expected {decision.is_secondary_skill})."
             )
 
-        if abs(duration_days - float(decision.duration_days)) > 1e-9:
+        credit = (credited_ticks or {}).get((order_id, task_name, engineer_id), 0)
+        expected_days = ticks_to_days(decision.duration_ticks - credit)
+        if abs(duration_days - expected_days) > 1e-9:
             errors.append(
                 f"Row {idx}: Duration_Days mismatch for {order_id}/{task_name} "
-                f"(got {duration_days}, expected {decision.duration_days})."
+                f"(got {duration_days}, expected {expected_days})."
             )
 
         if abs((end_day - start_day) - duration_days) > 1e-9:

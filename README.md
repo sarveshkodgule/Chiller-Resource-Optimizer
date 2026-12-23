@@ -26,6 +26,8 @@ Anil (E1) is on leave on Days 3–5 and the urgent order ORD-105 arrives.
 | ORD-104 | 1 | 15 | 18.5 | 17 | 1.5 d earlier |
 | ORD-105 | 4 | 11 | – | 9.5 | New, on time |
 
+**If Anil can continue his interrupted work:** he had finished one of the three days of thermal sizing for ORD-103 before his leave. The plan above restarts that task from zero, which is the cautious reading of the brief. If he continues where he stopped, weighted tardiness falls from 28 to **23** ([CSV](results/scenario2_resume_schedule.csv), [chart](results/scenario2_resume_gantt.png)).
+
 ORD-103 cannot meet its due date in either scenario: its tasks add up to 17 days and it is due on Day 16.
 
 ## Management recommendation for Scenario 2
@@ -75,7 +77,7 @@ This is constraint optimization, not a trained model. The optional LLM only turn
 ## Assumptions
 
 - **Day numbering:** `Start_Day` and `End_Day` count elapsed days. Start 0 is the morning of Day 1, and End 4 is the end of Day 4.
-- **Work in progress on Day 3:** Tasks already started stay with the same engineer. The exception is Anil's ORD-103 task, which is interrupted by his leave and restarts from zero. If he could resume where he stopped, Scenario 2 would score 23 instead of 28.
+- **Work in progress on Day 3:** Tasks already started stay with the same engineer. The exception is Anil's ORD-103 task, which is interrupted by his leave and restarts from zero. Both options are solved: restart gives 28, resume gives 23. Only the same engineer can resume a task.
 - Tasks are not split between engineers, and durations are fixed.
 - Rohan's thermal sizing uses the same 1.25x duration as the other secondary skills.
 
@@ -95,28 +97,43 @@ python -m chiller_optimizer solve --scenario disruption --output-dir ../results
 # Re-check every rule from the CSV, separately from the solver
 python -m chiller_optimizer validate-output --scenario baseline --output-dir ../results
 python -m chiller_optimizer validate-output --scenario disruption --output-dir ../results
+python -m chiller_optimizer validate-output --scenario disruption-resume --output-dir ../results
 
 pytest
 ```
 
-To change the inputs, edit the JSON files in `backend/data/`.
+## Using your own data
+
+Nothing is tied to the four sample orders. The plan, charts, bottleneck, and recommendations are recalculated from whatever data is given.
+
+- **Web UI:** add, edit, or delete any order or engineer, or load a sample set. The plan updates automatically.
+- **Command line:** edit the JSON files in `backend/data/`.
+- **Invalid or impossible data:** wrong values are rejected with a reason. If no engineer can do a task, the program names the task instead of returning a false plan.
+
+`tests/integration/test_random_data.py` solves randomly generated teams and orders and re-checks every rule. Large sets may reach the time limit; the plan is then shown as good but not proven best.
 
 ### Web UI (optional)
 
-Needs Node.js. MongoDB is needed only to save orders, approvals, and history.
+Needs Node.js. MongoDB is optional: without it, the app works but forgets changes when the server stops.
 
 ```powershell
 cd frontend; npm install; cd ..
 .\start-dev.ps1
 ```
 
-Open http://localhost:5173. To enable the LLM features, set `GROQ_API_KEY` or `GEMINI_API_KEY` in `backend/.env`; without a key, built-in rules are used.
+Open http://localhost:5173. The app has three steps:
+
+1. **Team & Orders:** see and change the data.
+2. **Plan:** the best schedule, late orders, and the bottleneck. Approve it and download the CSV.
+3. **Disruption:** add what happened (leave, urgent order, cancellation, new due date, and more), find a new plan, and compare the actions a manager can take.
+
+To enable the LLM features, set `GROQ_API_KEY` or `GEMINI_API_KEY` in `backend/.env`; without a key, built-in rules are used.
 
 ## Project structure
 
 ```text
 backend/
-  data/                    Input orders, engineers, and disruption
+  data/                    Input orders, engineers, disruption, and a larger example
   src/chiller_optimizer/
     data_loader.py         Loads and validates JSON
     eligibility.py         Skill and TR-limit rules
@@ -128,7 +145,7 @@ backend/
     export.py              CSV export and independent validator
     disruption_engine/     General disruption events and mitigations
     assistant/             Question answering based on solver results
-    api.py, db.py          Web API and MongoDB storage
+    api.py, db.py          Web API and storage (MongoDB or in memory)
   tests/                   Unit and integration tests
 frontend/                  React web UI
 results/                   Generated schedules, charts, and management summary

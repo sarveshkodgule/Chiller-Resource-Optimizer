@@ -4,7 +4,7 @@
   "horizon_days": 70,
   "time_limit_seconds": 30.0,
   "random_seed": 42,
-  "wall_time_seconds": 0.1806,
+  "wall_time_seconds": 0.2988,
   "objective_weighted_tardiness_ticks": 56,
   "objective_weighted_tardiness_days": 28.0,
   "message": "Schedule solved successfully.",
