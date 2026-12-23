@@ -59,9 +59,11 @@ ORD-103 cannot meet its due date in either scenario: its tasks add up to 17 days
 
 ## How to run
 
-Requires Python 3.11 or newer (tested on 3.12). From the repository root, in PowerShell:
+Requires Python 3.11 or newer (tested on 3.12 and 3.14). In PowerShell:
 
 ```powershell
+git clone https://github.com/sarveshkodgule/Chiller-Resource-Optimizer.git
+cd Chiller-Resource-Optimizer
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 cd backend
@@ -76,7 +78,10 @@ python -m chiller_optimizer validate-output --scenario disruption --output-dir .
 python -m chiller_optimizer validate-output --scenario disruption-resume --output-dir ../results
 
 pytest
+cd ..
 ```
+
+If PowerShell blocks scripts, first run `Set-ExecutionPolicy -Scope Process RemoteSigned`. It affects only the current window.
 
 ## Why CP-SAT
 
@@ -155,6 +160,8 @@ Nothing is tied to the four sample orders. The plan, charts, bottleneck, and rec
 ### Web UI (optional)
 
 Needs Node.js. MongoDB is optional: without it, the app works but forgets changes when the server stops.
+
+From the repository root, after the setup above:
 
 ```powershell
 cd frontend; npm install; cd ..
