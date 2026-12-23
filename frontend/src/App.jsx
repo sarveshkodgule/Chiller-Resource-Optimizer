@@ -4,8 +4,6 @@ import DataView from "./components/DataView.jsx";
 import DisruptionView from "./components/DisruptionView.jsx";
 import PlanView from "./components/PlanView.jsx";
 
-const SUBTITLE = import.meta.env.VITE_SUBTITLE || "Interview demo for Kirloskar Chillers";
-
 const TABS = [
   { id: "data", label: "1. Team & Orders" },
   { id: "plan", label: "2. Plan" },
@@ -76,10 +74,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div>
-          <h1>Chiller Design Planner</h1>
-          <p>{SUBTITLE}</p>
-        </div>
+        <h1>Chiller Design Planner</h1>
         {data?.storage === "in-memory" && (
           <span className="muted">No database: changes are lost when the server stops</span>
         )}

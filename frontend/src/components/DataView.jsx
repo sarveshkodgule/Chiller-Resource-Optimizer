@@ -10,7 +10,7 @@ import {
   toNumbers,
 } from "./common.jsx";
 
-// Product families published by Kirloskar Chillers; any other text is accepted too.
+// Suggestions only; any other text is accepted too.
 const CHILLER_TYPES = [
   "Magnetic Bearing Centrifugal",
   "Centrifugal",
