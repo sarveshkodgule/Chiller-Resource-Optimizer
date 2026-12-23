@@ -168,6 +168,8 @@ cd frontend; npm install; cd ..
 .\start-dev.ps1
 ```
 
+If you used "Download ZIP" and Windows blocks the script, run `Unblock-File .\start-dev.ps1` first.
+
 Open http://localhost:5173. The app has three steps:
 
 1. **Team & Orders:** see and change the data.
